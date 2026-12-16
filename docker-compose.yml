@@ -1,0 +1,20 @@
+# PostgreSQL for Nature Best. Used by ./build_db.sh --docker (or automatically when no local PostgreSQL is running).
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-areasales}
+      POSTGRES_USER: ${DB_USER:-areasales}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in backend/.env}
+    ports:
+      - "127.0.0.1:${DB_PORT:-5432}:5432"   # only reachable from this machine
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-areasales} -d ${DB_NAME:-areasales}"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  pgdata:
