@@ -9,7 +9,7 @@ MODE=dev; API_ONLY=0
 for a in "$@"; do
   case "$a" in --prod) MODE=prod ;; --api) API_ONLY=1 ;; *) echo "unknown option $a"; exit 1 ;; esac
 done
-
+   
 source ./scripts/python_env.sh
 set -a; source .env; set +a          # ports/hosts come from .env
 API_HOST=${API_HOST:-127.0.0.1}; API_PORT=${API_PORT:-8000}; WEB_PORT=${WEB_PORT:-5173}
