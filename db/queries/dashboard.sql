@@ -6,7 +6,8 @@
 --   gross profit = revenue - COGS
 --   stock loss   = value of DAMAGE / ADJUSTMENT / SETTLEMENT stock movements (signed)
 --   settlement   = approved settlement adjustments (cash shortage/excess, write-offs, rounding...)
---   expenses     = everything in the expenses table (incl. paid salaries); head-office rows only when %(include_hq)s
+--   expenses     = everything in the expenses table (incl. paid salaries) except the part allocated to packing runs (that part is
+--                  product cost and reaches the profit through COGS when sold); head-office rows only when %(include_hq)s
 --   net profit   = gross profit + stock loss + settlement adjustments - expenses   (negative = loss)
 
 -- name: summary
@@ -30,8 +31,8 @@ adj AS (SELECT COALESCE(SUM(a.amount), 0) AS v FROM settlement_adjustments a
         JOIN settlements st ON st.id = a.settlement_id
         WHERE st.status = 'APPROVED' AND st.area_id = ANY(%(area_ids)s)
           AND st.period BETWEEN date_trunc('month', %(date_from)s::DATE)::DATE AND %(date_to)s),
-exp AS (SELECT COALESCE(SUM(amount), 0) AS v, COALESCE(SUM(amount) FILTER (WHERE category = 'SALARY'), 0) AS salary
-        FROM expenses WHERE (area_id = ANY(%(area_ids)s) OR (area_id IS NULL AND %(include_hq)s))
+exp AS (SELECT COALESCE(SUM(running_amount), 0) AS v, COALESCE(SUM(running_amount) FILTER (WHERE category = 'SALARY'), 0) AS salary
+        FROM v_expenses WHERE (area_id = ANY(%(area_ids)s) OR (area_id IS NULL AND %(include_hq)s))
           AND expense_date BETWEEN %(date_from)s AND %(date_to)s),
 udh AS (SELECT COALESCE(SUM(balance), 0) AS v FROM v_customer_balance WHERE area_id = ANY(%(area_ids)s) AND balance > 0),
 stk AS (SELECT COALESCE(SUM(quantity * buying_rate), 0) AS v,
@@ -119,8 +120,19 @@ ORDER BY sales DESC;
 
 -- name: expenses_by_category
 -- Expense lines of the profit & loss statement (same scope and dates as the summary).
-SELECT category, COALESCE(SUM(amount), 0) AS total
-FROM expenses
+SELECT category, COALESCE(SUM(running_amount), 0) AS total
+FROM v_expenses
 WHERE (area_id = ANY(%(area_ids)s) OR (area_id IS NULL AND %(include_hq)s))
   AND expense_date BETWEEN %(date_from)s AND %(date_to)s
 GROUP BY category ORDER BY total DESC;
+
+-- name: channel_wise
+-- Sales, gross profit and bills per selling channel (door to door / wholesale / online).
+SELECT c.code AS channel, c.name, COALESCE(SUM(s.grand_total), 0) AS sales,
+       COALESCE(SUM(s.grand_total - s.cost_total), 0) AS gross_profit, count(s.id) AS bills,
+       COALESCE(SUM(s.udhar_amount), 0) AS udhar_given
+FROM sales_channels c
+LEFT JOIN sales s ON s.channel = c.code AND NOT s.is_deleted AND s.area_id = ANY(%(area_ids)s)
+                 AND s.sale_date BETWEEN %(date_from)s AND %(date_to)s
+GROUP BY c.code, c.name, c.sort_order
+ORDER BY c.sort_order;

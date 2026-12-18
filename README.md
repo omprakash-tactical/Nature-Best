@@ -2,9 +2,20 @@
 
 Python (Django REST API, **raw SQL, no ORM**) · PostgreSQL · React (Vite + Ant Design)
 
-Modules: users & roles · areas · assets (warranty tracking) · distributors / customers / products ·
-purchases (with "add to stock" checkbox) · stock & pricing (fixed or % markup) · sales with udhar ·
-returns · udhar collection & ageing · monthly settlement with period lock · dashboard & reports · audit log.
+Modules: users & roles · areas · assets (warranty tracking) · suppliers (distributor / manufacturer / supplier) · customers
+(retail / wholesale) · products · purchases (with "add to stock" checkbox, supplier payments and dues) · master stock → packing
+(with wrapper / labour / electricity added to cost) → dispatch · **three selling channels — door to door, wholesale, online —
+each with its own rate and minimum order quantity** · stock & pricing · sales with udhar · returns · udhar collection & ageing ·
+monthly settlement with period lock · expenses, payroll, profit & loss · dashboard & reports · audit log.
+
+**The business flow it models**
+
+```
+supplier (distributor / manufacturer / supplier)  ──buy──▶  MASTER STOCK (bulk kg)
+        wrapper, labour, electricity … recorded as Expenses ──allocated to──▶  PACKING  ──▶  packed stock (cost includes them)
+        packed stock ──dispatch──▶  AREA STOCK ──▶ door-to-door sales (area price)
+        master stock / area stock ──▶ wholesale sales (wholesale rate + MOQ, on credit)  and  online orders (online rate, prepaid)
+```
 
 ---
 
@@ -26,7 +37,7 @@ Log in as `admin`. **The sample passwords are not in the code** — open `.env` 
 |---|---|
 | `./build_db.sh` | Creates `.env` (if missing) with random secrets, then the DB role + database. Uses local PostgreSQL; falls back to Docker (`docker-compose.yml`) if no local server. `--docker` forces Docker, `--fresh` drops and recreates the database (asks first). |
 | `./migrate_db.sh` | Applies pending files in `db/migrations/` in order, once each (tracked in `schema_migrations`). `--status` lists them. |
-| `./seed_db.sh` | Loads `db/seed/*.sql` and creates sample transactions through the real API, so stock, udhar and profit stay consistent. Only runs on an empty database. |
+| `./seed_db.sh` | Loads `db/seed/*.sql` and creates sample transactions through the real API, so stock, udhar and profit stay consistent. Only runs on an empty database. `./seed_db.sh --channels` instead **tops up an existing sample database** with supplier types, wholesale shops, channel rates & MOQ, overhead-costed packing, wholesale and online sales (dated today). |
 | `./start.sh` | Creates the Python venv / installs npm packages on first run, applies migrations, starts API + web app. `--prod` = gunicorn + built React; `--api` = API only. |
 
 Start over with fresh data: `./build_db.sh --fresh && ./migrate_db.sh && ./seed_db.sh`
@@ -120,6 +131,24 @@ Admin can change any tick in **Administration → Roles & Permissions** (stored 
 **Purchase → stock** — with "Add to stock" ticked, items enter stock on save; otherwise "Post to stock" later (once only).
 Buying rate becomes a weighted average. Purchases already in stock can't be deleted (use a stock adjustment).
 
+**Selling channels (door to door · wholesale · online)** — Rates → *Channel rates & MOQ* holds, per product, a selling rate and a
+minimum order quantity (MOQ, in the product's own unit) for each channel, with the margin against current cost. Each channel also has
+rules (minimum bill value, credit allowed, on/off). On a bill:
+* *Door to door* is sold from the area's stock at the area's Stock price (the channel rate is the default given to an area when stock is dispatched). Walk-in allowed.
+* *Wholesale* needs a customer marked **Wholesale** (Customers → type), uses the wholesale rate and MOQ, must reach the channel's minimum bill value, and may be part-paid on credit.
+* *Online* needs a customer and the online order id, uses the online rate and MOQ, and must be paid in full.
+* Wholesale and online orders can be served straight from **master stock** ("Serve from master stock" on New sale; needs `master_stock.edit`); the sale is booked to the chosen area and a return puts the goods back into master stock.
+* A quantity below the MOQ is refused; only roles with `sales.edit` may change the rate on a bill.
+
+**Suppliers & payables** — every supplier is a *distributor*, *manufacturer* or *supplier*. A purchase can be paid in instalments
+(Purchases → open a bill → *Pay supplier*); the list shows what is still due and `suppliers/payables` totals it per supplier. A purchase that is
+not in stock yet can still be edited.
+
+**Costing: expenses → product cost** — wrapper, labour, electricity … are entered as Expenses. In Packing → New packing run you add the part of
+them that belongs to those packets; the packet cost becomes *bulk cost + wastage + pouch cost + allocated overheads*. The allocated part is
+then **not** counted again as a running expense (it reaches profit through cost of goods sold when the packets are sold). An expense that has
+an allocated part is locked. Master stock can be corrected with *Stock entry* (opening / damage / count).
+
 **Pricing** — Stock → Edit: *fixed selling rate* or *% markup on buying rate* (auto-updates when the buying rate changes).
 Only roles with `sales.edit` can override the rate on a bill.
 
@@ -127,7 +156,7 @@ Only roles with `sales.edit` can override the rate on a bill.
 the same item). Walk-in bills must be fully paid. Unpaid amounts go to the customer's udhar ledger; a warning
 (with confirm) appears when the credit limit is crossed. Bills are never edited — use a return.
 
-**Monthly settlement** — the system calculates expected cash (cash sales + udhar collected − refunds) and expected
+**Monthly settlement** — the system calculates expected cash (**cash** received on bills + **cash** udhar collections − refunds; UPI / bank money is shown separately) and expected
 closing stock; you enter actual cash and physical counts and record gap adjustments (shortage, excess, damage, udhar
 write-off, rounding). Submit → someone else approves (maker-checker) → stock differences and write-offs are posted and
 the month is **locked** for that area. Only Admin can unlock (reason required, logged).

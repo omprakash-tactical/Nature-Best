@@ -16,10 +16,10 @@ ORDER BY b.name, p.pack_weight;
 
 -- name: insert_packing_run
 INSERT INTO packing_runs (run_number, run_date, source_product_id, pack_product_id, packs, kg_packed, wastage_kg,
-                          material_cost_per_pack, bulk_unit_cost, pack_unit_cost, notes, created_by)
+                          material_cost_per_pack, overhead_cost, bulk_unit_cost, pack_unit_cost, notes, created_by)
 VALUES (fn_next_doc_number('PCK', (SELECT id FROM areas WHERE is_master), %(run_date)s), %(run_date)s,
         %(source_product_id)s, %(pack_product_id)s, %(packs)s, %(kg_packed)s, %(wastage_kg)s,
-        %(material_cost_per_pack)s, %(bulk_unit_cost)s, %(pack_unit_cost)s, %(notes)s, %(user_id)s)
+        %(material_cost_per_pack)s, %(overhead_cost)s, %(bulk_unit_cost)s, %(pack_unit_cost)s, %(notes)s, %(user_id)s)
 RETURNING id, run_number;
 
 -- name: list_packing_runs
@@ -48,11 +48,40 @@ VALUES (%(dispatch_id)s, %(product_id)s, %(quantity)s, %(unit_cost)s);
 UPDATE stock_dispatches SET total_cost = %(total)s WHERE id = %(id)s;
 
 -- name: apply_rate_card
--- A product that just arrived in an area without a selling price gets the sell rate of its Rates card (FIXED).
-UPDATE stock s SET pricing_method = 'FIXED', selling_rate = r.sell_rate, updated_at = now()
-FROM product_rates r
-WHERE r.product_id = s.product_id AND s.product_id = %(product_id)s AND s.area_id = %(area_id)s
-  AND s.selling_rate = 0 AND r.sell_rate > 0;
+-- A product that just arrived in an area without a selling price gets its door-to-door channel rate, or else the
+-- sell rate of its Rates card (FIXED).
+UPDATE stock s SET pricing_method = 'FIXED',
+       selling_rate = COALESCE(cr.sell_rate, r.sell_rate), updated_at = now()
+FROM (SELECT %(product_id)s::BIGINT AS product_id) x
+LEFT JOIN product_rates r ON r.product_id = x.product_id AND r.sell_rate > 0
+LEFT JOIN product_channel_rates cr ON cr.product_id = x.product_id AND cr.channel = 'DOOR_TO_DOOR'
+WHERE s.product_id = x.product_id AND s.area_id = %(area_id)s AND s.selling_rate = 0
+  AND COALESCE(cr.sell_rate, r.sell_rate) > 0;
+
+-- name: allocatable_expenses
+-- Expenses whose cost can still be moved into product cost (wrapper, labour, electricity ...): not salaries / ads,
+-- and only the part not allocated yet.
+SELECT e.id, e.expense_date, e.category, e.amount, e.allocated_amount, e.running_amount AS remaining, e.area_id,
+       e.paid_to, e.notes
+FROM v_expenses e
+WHERE e.running_amount > 0 AND e.payroll_id IS NULL AND e.category NOT IN ('SALARY', 'MARKETING')
+  AND (e.area_id IS NULL OR e.area_id = ANY(%(area_ids)s))
+  AND (e.area_id IS NOT NULL OR %(include_hq)s)
+ORDER BY e.expense_date DESC, e.id DESC
+LIMIT 200;
+
+-- name: get_expense_for_allocation
+SELECT e.id, e.category, e.amount, e.running_amount AS remaining, e.area_id, e.payroll_id
+FROM v_expenses e WHERE e.id = %(id)s;
+
+-- name: insert_expense_allocation
+INSERT INTO expense_allocations (expense_id, packing_run_id, amount, created_by)
+VALUES (%(expense_id)s, %(packing_run_id)s, %(amount)s, %(user_id)s);
+
+-- name: list_run_allocations
+SELECT a.expense_id, a.amount, e.category, e.expense_date, e.paid_to, e.notes
+FROM expense_allocations a JOIN expenses e ON e.id = a.expense_id
+WHERE a.packing_run_id = %(run_id)s ORDER BY a.id;
 
 -- name: list_dispatches
 SELECT d.*, a.name AS area_name, a.code AS area_code, u.full_name AS created_by_name,

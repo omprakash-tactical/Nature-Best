@@ -4,7 +4,7 @@
 -- name: list_expenses
 SELECT e.*, a.name AS area_name, a.code AS area_code, u.full_name AS created_by_name,
        count(*) OVER () AS total_count
-FROM expenses e
+FROM v_expenses e
 LEFT JOIN areas a ON a.id = e.area_id
 LEFT JOIN users u ON u.id = e.created_by
 WHERE (e.area_id = ANY(%(area_ids)s) OR (e.area_id IS NULL AND %(include_hq)s))
@@ -16,8 +16,9 @@ ORDER BY e.expense_date DESC, e.id DESC
 LIMIT %(limit)s OFFSET %(offset)s;
 
 -- name: expense_totals
-SELECT e.category, COALESCE(SUM(e.amount), 0) AS total, count(*) AS n
-FROM expenses e
+SELECT e.category, COALESCE(SUM(e.amount), 0) AS total, COALESCE(SUM(e.allocated_amount), 0) AS allocated,
+       COALESCE(SUM(e.running_amount), 0) AS running, count(*) AS n
+FROM v_expenses e
 WHERE (e.area_id = ANY(%(area_ids)s) OR (e.area_id IS NULL AND %(include_hq)s))
   AND (%(date_from)s::DATE IS NULL OR e.expense_date >= %(date_from)s)
   AND (%(date_to)s::DATE IS NULL OR e.expense_date <= %(date_to)s)
@@ -26,7 +27,7 @@ ORDER BY total DESC;
 
 -- name: get_expense
 SELECT e.*, a.name AS area_name, a.code AS area_code
-FROM expenses e LEFT JOIN areas a ON a.id = e.area_id
+FROM v_expenses e LEFT JOIN areas a ON a.id = e.area_id
 WHERE e.id = %(id)s;
 
 -- name: insert_expense

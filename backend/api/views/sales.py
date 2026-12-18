@@ -8,7 +8,8 @@ from rest_framework.views import APIView
 from .. import db
 from ..auth import check_area, require, scoped_area_ids
 from .masters import PHONE
-from ..common import audit, list_page, not_found, q2, qp_date, qp_int, qp_str
+from ..common import audit, list_page, master_area_id, not_found, q2, qp_date, qp_int, qp_str
+from .channels import CHANNELS, channel_code
 
 ZERO = Decimal("0.00")
 
@@ -35,6 +36,10 @@ class SaleSerializer(serializers.Serializer):
     new_customer = NewCustomerSerializer(required=False, allow_null=True, default=None)
     salesperson_id = serializers.IntegerField(required=False, allow_null=True, default=None)
     payment_mode = serializers.ChoiceField(["CASH", "UPI", "BANK", "UDHAR", "MIXED"], default="CASH")
+    paid_mode = serializers.ChoiceField(["CASH", "UPI", "BANK"], required=False, allow_null=True, default=None)  # how the paid part came in (when payment_mode is MIXED / UDHAR)
+    channel = serializers.ChoiceField(CHANNELS, default="DOOR_TO_DOOR")      # DOOR_TO_DOOR | WHOLESALE | ONLINE
+    order_ref = serializers.CharField(max_length=60, required=False, allow_blank=True, default="")   # online order id / wholesale PO no.
+    from_master = serializers.BooleanField(default=False)   # wholesale / online only: serve the goods from master stock
     amount_paid = serializers.DecimalField(max_digits=14, decimal_places=2, min_value=0, required=False,
                                            allow_null=True, default=None)  # null = fully paid
     notes = serializers.CharField(required=False, allow_blank=True, default="")
@@ -60,6 +65,7 @@ class SaleListView(APIView):
         return list_page(request, "sales.list_sales", area_ids=scoped_area_ids(request), q=qp_str(request, "search"),
                          customer_id=qp_int(request, "customer"), salesperson_id=qp_int(request, "salesperson"),
                          payment_mode=qp_str(request, "payment_mode"),
+                         channel=channel_code(qp_str(request, "channel")) if qp_str(request, "channel") else None,
                          date_from=qp_date(request, "date_from"), date_to=qp_date(request, "date_to"))
 
     def post(self, request):
@@ -73,6 +79,21 @@ class SaleListView(APIView):
         if d["sale_date"] > timezone.localdate():
             raise exceptions.ValidationError({"sale_date": "Can't be in the future."})
 
+        channel = not_found(db.one("channels.get_channel", code=d["channel"]), "Channel")
+        if not channel["is_active"]:
+            raise exceptions.ValidationError({"channel": f"{channel['name']} sales are switched off."})
+        if d["channel"] == "ONLINE" and not d["order_ref"].strip():
+            raise exceptions.ValidationError({"order_ref": "Enter the online order id."})
+        stock_area = area_id
+        if d["from_master"]:   # bulk deals: goods leave the master warehouse, the sale is booked to the chosen area
+            if d["channel"] == "DOOR_TO_DOOR":
+                raise exceptions.ValidationError({"from_master": "Door-to-door sales are served from the area's own stock."})
+            if not user.can("master_stock", "edit"):
+                raise exceptions.PermissionDenied("Your role can't sell from master stock.")
+            stock_area = master_area_id()
+            if db.scalar("settlements.is_period_locked", area_id=area_id, period=d["sale_date"]):
+                raise exceptions.ValidationError("That month is settled and locked for this area.")
+
         customer = None
         if d["new_customer"] and d["customer_id"]:
             raise exceptions.ValidationError({"new_customer": "Choose an existing customer or add a new one, not both."})
@@ -82,8 +103,10 @@ class SaleListView(APIView):
             if twin:
                 raise exceptions.ValidationError({"new_customer": f"{twin['name']} is already a customer in this area with this "
                                                                   f"phone number. Select them instead."})
+            ctype = "WHOLESALE" if d["channel"] == "WHOLESALE" else "RETAIL"
             created = db.one("masters.insert_customer", name=nc["name"], phone=nc["phone"], address=nc["address"],
-                             area_id=area_id, credit_limit=0, opening_balance=0, user_id=user.id)
+                             area_id=area_id, credit_limit=0, opening_balance=0, customer_type=ctype, gstin="",
+                             user_id=user.id)
             audit(request, "CREATE", "customer", created["id"], area_id, {**nc, "area_id": area_id, "source": "new sale"})
             d["customer_id"] = created["id"]
         if d["customer_id"]:
@@ -92,32 +115,48 @@ class SaleListView(APIView):
                 raise exceptions.ValidationError({"customer_id": "This customer belongs to a different area."})
             if not customer["is_active"]:
                 raise exceptions.ValidationError({"customer_id": "This customer is inactive."})
+        if d["channel"] != "DOOR_TO_DOOR" and not customer:
+            raise exceptions.ValidationError({"customer_id": f"{channel['name']} orders need a customer (no walk-in)."})
+        if d["channel"] == "WHOLESALE" and customer["customer_type"] != "WHOLESALE":
+            raise exceptions.ValidationError({"customer_id": f"{customer['name']} is a retail customer. Mark them as a "
+                                                              f"wholesale customer in Customers first."})
         salesperson = d["salesperson_id"] or user.id
         if salesperson != user.id and not user.can("sales", "edit"):
             raise exceptions.PermissionDenied("You can only create bills in your own name.")
         can_change_rate = user.can("sales", "edit")
 
         head = db.one("sales.insert_sale", sale_date=d["sale_date"], area_id=area_id, customer_id=d["customer_id"],
-                      salesperson_id=salesperson, payment_mode=d["payment_mode"], notes=d["notes"], user_id=user.id)
+                      salesperson_id=salesperson, payment_mode=d["payment_mode"], notes=d["notes"], user_id=user.id,
+                      channel=d["channel"], order_ref=d["order_ref"].strip(), stock_area_id=stock_area)
 
         sub = disc = cost = ZERO
         for it in d["items"]:
-            db.execute("sales.ensure_stock_row", product_id=it["product_id"], area_id=area_id)
-            st = not_found(db.one("sales.lock_stock_row", product_id=it["product_id"], area_id=area_id), "Product")
+            db.execute("sales.ensure_stock_row", product_id=it["product_id"], area_id=stock_area)
+            st = not_found(db.one("sales.lock_stock_row", product_id=it["product_id"], area_id=stock_area), "Product")
             if not st["is_active"]:
                 raise exceptions.ValidationError(f"{st['product_name']} is inactive.")
-            rate = it["selling_rate"] if it["selling_rate"] is not None else st["selling_rate"]
-            if rate <= 0:
-                raise exceptions.ValidationError(f"No selling rate set for {st['product_name']} in this area. "
-                                                 f"Set it from Stock → Edit first.")
-            if rate != st["selling_rate"] and not can_change_rate:
+            cr = db.one("channels.get_channel_rate", product_id=it["product_id"], channel=d["channel"])
+            if d["channel"] == "DOOR_TO_DOOR":   # the area's own Stock price wins; the channel rate is the fallback
+                default_rate = st["selling_rate"] if st["selling_rate"] > 0 else (cr["sell_rate"] if cr else ZERO)
+            else:
+                default_rate = cr["sell_rate"] if cr else ZERO
+            if default_rate <= 0:
+                where = "in this area" if d["channel"] == "DOOR_TO_DOOR" else f"for {channel['name']} sales"
+                fix = "Stock → Edit" if d["channel"] == "DOOR_TO_DOOR" else "Channel Rates"
+                raise exceptions.ValidationError(f"No selling rate set for {st['product_name']} {where}. "
+                                                 f"Set it from {fix} first.")
+            rate = it["selling_rate"] if it["selling_rate"] is not None else default_rate
+            if rate != default_rate and not can_change_rate:
                 raise exceptions.PermissionDenied(f"Your role can't change the rate of {st['product_name']} "
-                                                  f"(set rate ₹{st['selling_rate']}).")
+                                                  f"(set rate ₹{default_rate}).")
+            if cr and it["quantity"] < cr["min_qty"]:   # MOQ of this channel
+                raise exceptions.ValidationError(f"Minimum order for {st['product_name']} in {channel['name']} sales is "
+                                                 f"{cr['min_qty'].normalize()} (you entered {it['quantity'].normalize()}).")
             gross = q2(it["quantity"] * rate)
             dc = q2(it["discount"])
             if dc > gross:
                 raise exceptions.ValidationError(f"Discount on {st['product_name']} is more than the line amount.")
-            mv = db.one("inventory.post_movement", product_id=it["product_id"], area_id=area_id, qty=-it["quantity"],
+            mv = db.one("inventory.post_movement", product_id=it["product_id"], area_id=stock_area, qty=-it["quantity"],
                         movement_type="SALE", date=d["sale_date"], user_id=user.id, unit_cost=None,
                         reason=f"Sale {head['invoice_number']}", ref_type="sale", ref_id=head["id"],
                         bypass_lock=False)
@@ -133,6 +172,11 @@ class SaleListView(APIView):
         if paid > grand:
             raise exceptions.ValidationError({"amount_paid": f"Can't be more than the bill total ₹{grand}."})
         udhar = grand - paid
+        if grand < channel["min_order_value"]:
+            raise exceptions.ValidationError(f"{channel['name']} orders must be at least ₹{channel['min_order_value']} "
+                                             f"(this bill is ₹{grand}).")
+        if udhar > 0 and not channel["allow_udhar"]:
+            raise exceptions.ValidationError({"amount_paid": f"{channel['name']} orders must be paid in full (no udhar)."})
 
         warning = None
         if udhar > 0:
@@ -151,10 +195,13 @@ class SaleListView(APIView):
                        entry_date=d["sale_date"], entry_type="SALE", debit=udhar, credit=0, ref_type="sale",
                        ref_id=head["id"], narration=f"Udhar on {head['invoice_number']}", user_id=user.id)
 
-        mode = d["payment_mode"] if udhar == 0 and d["payment_mode"] not in ("UDHAR", "MIXED") else \
-            ("CASH" if udhar == 0 else "UDHAR" if paid == 0 else "MIXED")
+        # how the paid part came in: the bill's own mode when it is CASH / UPI / BANK, else the paid_mode field (default cash)
+        paid_mode = None
+        if paid > 0:
+            paid_mode = d["payment_mode"] if d["payment_mode"] in ("CASH", "UPI", "BANK") else (d["paid_mode"] or "CASH")
+        mode = paid_mode if udhar == 0 else ("UDHAR" if paid == 0 else "MIXED")
         db.execute("sales.update_sale_totals", id=head["id"], sub_total=sub, discount_total=disc, grand_total=grand,
-                   amount_paid=paid, udhar_amount=udhar, cost_total=cost, payment_mode=mode)
+                   amount_paid=paid, udhar_amount=udhar, cost_total=cost, payment_mode=mode, paid_mode=paid_mode)
         audit(request, "CREATE", "sale", head["id"], area_id,
               {"invoice": head["invoice_number"], "grand_total": grand, "udhar": udhar, "over_limit": bool(warning)})
         out = sale_detail(request, head["id"])
@@ -214,7 +261,7 @@ class SaleReturnView(APIView):
             amount = q2(si["line_total"] / si["quantity"] * it["quantity"])
             db.execute("sales.insert_sale_return_item", sale_return_id=ret_id, sale_item_id=si["id"],
                        quantity=it["quantity"], amount=amount)
-            db.one("inventory.post_movement", product_id=si["product_id"], area_id=sale["area_id"], qty=it["quantity"],
+            db.one("inventory.post_movement", product_id=si["product_id"], area_id=sale["stock_area_id"], qty=it["quantity"],
                    movement_type="SALE_RETURN", date=d["return_date"], user_id=request.user.id,
                    unit_cost=si["unit_cost"], reason=f"Return against {sale['invoice_number']}",
                    ref_type="sale_return", ref_id=ret_id, bypass_lock=False)

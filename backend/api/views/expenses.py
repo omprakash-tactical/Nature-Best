@@ -10,7 +10,7 @@ from ..auth import check_area, require
 from ..common import audit, list_page, not_found, qp_date, qp_str
 
 CATEGORIES = ["SALARY", "RENT", "ELECTRICITY", "FUEL", "TRANSPORT", "PACKING", "MARKETING", "REPAIR",
-              "INTERNET_PHONE", "OFFICE", "TEA_FOOD", "LICENCE_TAX", "OTHER"]
+              "INTERNET_PHONE", "OFFICE", "TEA_FOOD", "LICENCE_TAX", "OTHER", "LABOUR"]
 
 
 class ExpenseSerializer(serializers.Serializer):
@@ -100,6 +100,9 @@ class ExpenseDetailView(APIView):
         visible(request, e)
         if e["payroll_id"]:
             raise exceptions.ValidationError("This is a salary payment. Change it from Payroll.")
+        if e["allocated_amount"] > 0:
+            raise exceptions.ValidationError(f"₹{e['allocated_amount']} of this expense was already added to product cost "
+                                             f"in packing, so it can't be changed.")
         s = ExpenseSerializer(data=request.data)
         s.is_valid(raise_exception=True)
         d = s.validated_data
@@ -114,6 +117,9 @@ class ExpenseDetailView(APIView):
         visible(request, e)
         if e["payroll_id"]:
             raise exceptions.ValidationError("This is a salary payment. It can't be deleted.")
+        if e["allocated_amount"] > 0:
+            raise exceptions.ValidationError(f"₹{e['allocated_amount']} of this expense was already added to product cost "
+                                             f"in packing, so it can't be deleted.")
         row = db.one("expenses.delete_expense", id=pk)
         audit(request, "DELETE", "expense", pk, area_id=e["area_id"],
               changes={"category": row["category"], "amount": row["amount"]})

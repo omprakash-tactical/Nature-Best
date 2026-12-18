@@ -11,7 +11,7 @@ import { dmy, iso, money, money0, save, useGet, useList } from "../utils";
 export const CATEGORIES = {
   SALARY: "Salary", RENT: "Rent", ELECTRICITY: "Electricity", FUEL: "Fuel", TRANSPORT: "Transport", PACKING: "Packing material",
   MARKETING: "Marketing", REPAIR: "Repair & maintenance", INTERNET_PHONE: "Internet & phone", OFFICE: "Office supplies",
-  TEA_FOOD: "Tea & food", LICENCE_TAX: "Licence & tax", OTHER: "Other",
+  TEA_FOOD: "Tea & food", LICENCE_TAX: "Licence & tax", OTHER: "Other", LABOUR: "Labour (packing)",
 };
 const MODES = ["CASH", "UPI", "BANK"].map((m) => ({ value: m, label: m }));
 const catOptions = (skipSalary) => Object.entries(CATEGORIES).filter(([k]) => !(skipSalary && k === "SALARY")).map(([value, label]) => ({ value, label }));
@@ -66,12 +66,14 @@ export default function Expenses() {
              columns={[
                { title: "Date", dataIndex: "expense_date", width: 110, render: dmy },
                { title: "Category", dataIndex: "category", render: (v) => <Tag color={v === "SALARY" ? "purple" : "default"}>{CATEGORIES[v]}</Tag> },
-               { title: "Amount", dataIndex: "amount", align: "right", render: money },
+               { title: "Amount", dataIndex: "amount", align: "right", render: (v, r) => (
+                 <>{money(v)}{+r.allocated_amount > 0 && <div><Tag color="green" style={{ marginRight: 0 }}>{money(r.allocated_amount)} in product cost</Tag></div>}</>
+               ) },
                { title: "Area", render: (_, r) => r.area_code || <Tag>Head office</Tag> },
                { title: "Paid to", dataIndex: "paid_to" },
                { title: "Mode", dataIndex: "payment_mode", render: (v) => <Tag>{v}</Tag> },
                { title: "Notes", dataIndex: "notes", ellipsis: true },
-               { title: "", width: 120, render: (_, r) => (r.payroll_id ? <Tag color="purple">via Payroll</Tag> : (
+               { title: "", width: 120, render: (_, r) => (r.payroll_id ? <Tag color="purple">via Payroll</Tag> : +r.allocated_amount > 0 ? <span className="muted">Locked</span> : (
                  <Space>
                    {can("expenses", "edit") && <a onClick={() => setEdit(r)}>Edit</a>}
                    {can("expenses", "delete") && (

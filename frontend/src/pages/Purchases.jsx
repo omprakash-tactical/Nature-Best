@@ -5,7 +5,9 @@ import dayjs from "dayjs";
 import api from "../api";
 import { useAuth } from "../auth";
 import { DistributorSelect, PageHead, ProductSelect, StatusTag } from "../components/common";
+import FormModal from "../components/FormModal";
 import { dmy, iso, money, qty, save, useGet, useList } from "../utils";
+import { SUPPLIER_TYPES } from "./Distributors";
 
 const r2 = (n) => Math.round((n + Number.EPSILON) * 100) / 100;
 function lineTotals(it = {}) {
@@ -15,7 +17,7 @@ function lineTotals(it = {}) {
   return { gross, disc, tax, total: r2(gross - disc + tax) };
 }
 
-function NewPurchase({ open, onClose, onSaved }) {
+function NewPurchase({ open, onClose, onSaved, editing }) {
   const [form] = Form.useForm();
   const [busy, setBusy] = useState(false);
   const items = Form.useWatch("items", form) || [];
@@ -25,23 +27,31 @@ function NewPurchase({ open, onClose, onSaved }) {
   const submit = async () => {
     const v = await form.validateFields();
     setBusy(true);
-    const r = await save(() => api.post("/purchases", {
+    const body = {
       ...v, purchase_date: iso(v.purchase_date),
       items: v.items.map((i) => ({ ...i, expiry_date: iso(i.expiry_date) || null })),
-    }), v.add_to_stock ? "Purchase saved and added to stock" : "Purchase saved (not yet in stock)");
+    };
+    const r = await save(() => (editing ? api.put(`/purchases/${editing.id}`, body) : api.post("/purchases", body)),
+                         v.add_to_stock ? "Purchase saved and added to stock" : "Purchase saved (not yet in stock)");
     setBusy(false);
     if (r) { form.resetFields(); onSaved(); onClose(); }
   };
 
   return (
-    <Drawer open={open} onClose={onClose} width={1100} title="New purchase" destroyOnHidden
+    <Drawer open={open} onClose={onClose} width={1100} title={editing ? `Edit purchase ${editing.purchase_number}` : "New purchase"} destroyOnHidden
             extra={<Space><Button onClick={onClose}>Cancel</Button><Button type="primary" loading={busy} onClick={submit}>Save purchase</Button></Space>}>
       <Form form={form} layout="vertical" requiredMark="optional"
-            initialValues={{ purchase_date: dayjs(), add_to_stock: true, amount_paid: 0,
-                             items: [{ quantity: 1, discount: 0, tax_percent: 0 }] }}>
+            initialValues={editing ? {
+              purchase_date: dayjs(editing.purchase_date), distributor_id: editing.distributor_id, bill_number: editing.bill_number,
+              notes: editing.notes, add_to_stock: editing.add_to_stock,
+              items: editing.items.map((i) => ({ product_id: i.product_id, quantity: +i.quantity, buying_rate: +i.buying_rate, discount: +i.discount,
+                                                 tax_percent: +i.tax_percent, batch_number: i.batch_number, description: i.description,
+                                                 expiry_date: i.expiry_date ? dayjs(i.expiry_date) : undefined })),
+            } : { purchase_date: dayjs(), add_to_stock: true, amount_paid: 0, payment_mode: "BANK",
+                  items: [{ quantity: 1, discount: 0, tax_percent: 0 }] }}>
         <Row gutter={12}>
           <Col xs={24} md={6}><Form.Item name="purchase_date" label="Date" rules={[{ required: true }]}><DatePicker format="DD-MM-YYYY" style={{ width: "100%" }} disabledDate={(d) => d.isAfter(dayjs(), "day")} /></Form.Item></Col>
-          <Col xs={24} md={14}><Form.Item name="distributor_id" label="Distributor" rules={[{ required: true }]}><DistributorSelect /></Form.Item></Col>
+          <Col xs={24} md={14}><Form.Item name="distributor_id" label="Distributor / manufacturer / supplier" rules={[{ required: true }]}><DistributorSelect /></Form.Item></Col>
           <Col xs={24} md={4}><Form.Item name="bill_number" label="Supplier bill no."><Input /></Form.Item></Col>
         </Row>
 
@@ -81,10 +91,17 @@ function NewPurchase({ open, onClose, onSaved }) {
               { label: "Tax", children: money(sums.tax) },
               { label: <b>Grand total</b>, children: <b>{money(sums.total)}</b> },
             ]} />
-            <Form.Item name="amount_paid" label="Amount paid to supplier ₹" style={{ marginTop: 12 }}
-                       rules={[{ validator: async (_, v) => { if (+v > r2(sums.total) + 0.001) throw new Error("More than the bill total"); } }]}>
-              <InputNumber min={0} style={{ width: "100%" }} addonAfter={<a onClick={() => form.setFieldValue("amount_paid", r2(sums.total))}>Full</a>} />
-            </Form.Item>
+            {!editing ? (
+              <Row gutter={8} style={{ marginTop: 12 }}>
+                <Col span={16}>
+                  <Form.Item name="amount_paid" label="Amount paid to supplier now ₹"
+                             rules={[{ validator: async (_, v) => { if (+v > r2(sums.total) + 0.001) throw new Error("More than the bill total"); } }]}>
+                    <InputNumber min={0} style={{ width: "100%" }} addonAfter={<a onClick={() => form.setFieldValue("amount_paid", r2(sums.total))}>Full</a>} />
+                  </Form.Item>
+                </Col>
+                <Col span={8}><Form.Item name="payment_mode" label="Paid by"><Select options={["CASH", "UPI", "BANK"].map((m) => ({ value: m, label: m }))} /></Form.Item></Col>
+              </Row>
+            ) : <div className="muted" style={{ marginTop: 12 }}>Supplier payments already made are kept. Record more from the purchase screen (Pay supplier).</div>}
           </Col>
         </Row>
       </Form>
@@ -95,15 +112,19 @@ function NewPurchase({ open, onClose, onSaved }) {
 function PurchaseDrawer({ id, onClose, onChanged }) {
   const { can } = useAuth();
   const { data: p, reload } = useGet(id ? `/purchases/${id}` : null, {}, [id]);
+  const [paying, setPaying] = useState(false);
+  const [editing, setEditing] = useState(false);
   if (!id) return null;
   const post = async () => { if (await save(() => api.post(`/purchases/${id}/post-to-stock`), "Added to stock")) { reload(); onChanged(); } };
   const del = async () => { if (await save(() => api.delete(`/purchases/${id}`), "Purchase deleted")) { onChanged(); onClose(); } };
   return (
     <Drawer open onClose={onClose} width={900} title={p ? `Purchase ${p.purchase_number}` : "Purchase"}
-            extra={p && !p.stock_posted && (
+            extra={p && (
               <Space>
-                {can("purchases", "create") && <Popconfirm title="Add all items of this purchase to stock?" onConfirm={post}><Button type="primary">Post to stock</Button></Popconfirm>}
-                {can("purchases", "delete") && <Popconfirm title="Delete this purchase?" onConfirm={del}><Button danger>Delete</Button></Popconfirm>}
+                {can("purchases", "edit") && +p.balance_due > 0 && <Button type="primary" ghost onClick={() => setPaying(true)}>Pay supplier</Button>}
+                {!p.stock_posted && can("purchases", "edit") && <Button onClick={() => setEditing(true)}>Edit</Button>}
+                {!p.stock_posted && can("purchases", "create") && <Popconfirm title="Add all items of this purchase to stock?" onConfirm={post}><Button type="primary">Post to stock</Button></Popconfirm>}
+                {!p.stock_posted && can("purchases", "delete") && <Popconfirm title="Delete this purchase?" onConfirm={del}><Button danger>Delete</Button></Popconfirm>}
               </Space>
             )}>
       {p && (
@@ -111,8 +132,8 @@ function PurchaseDrawer({ id, onClose, onChanged }) {
           {!p.stock_posted && <Alert type="warning" showIcon style={{ marginBottom: 12 }} message="This purchase is not in stock yet." />}
           <Descriptions bordered size="small" column={2} items={[
             { label: "Date", children: dmy(p.purchase_date) }, { label: "Received into", children: "Master stock" },
-            { label: "Distributor", children: p.distributor_name }, { label: "Supplier bill", children: p.bill_number || "—" },
-            { label: "Payment", children: <><StatusTag value={p.payment_status} /> paid {money(p.amount_paid)}</> },
+            { label: "Supplier", children: <>{p.distributor_name} <Tag>{SUPPLIER_TYPES[p.supplier_type]}</Tag></> }, { label: "Supplier bill", children: p.bill_number || "—" },
+            { label: "Payment", children: <><StatusTag value={p.payment_status} /> paid {money(p.amount_paid)} · <b style={{ color: +p.balance_due > 0 ? "#dc2626" : undefined }}>due {money(p.balance_due)}</b></> },
             { label: "In stock", children: p.stock_posted ? <Tag color="green">Yes · {dmy(p.stock_posted_at)}</Tag> : <Tag color="orange">No</Tag> },
             { label: "Notes", children: p.notes || "—", span: 2 },
           ]} />
@@ -132,6 +153,21 @@ function PurchaseDrawer({ id, onClose, onChanged }) {
                      <Table.Summary.Cell index={1} align="right"><b>{money(p.grand_total)}</b></Table.Summary.Cell>
                    </Table.Summary.Row>
                  )} />
+          {p.payments?.length > 0 && (
+            <Table style={{ marginTop: 16 }} rowKey="id" size="small" pagination={false} dataSource={p.payments} title={() => <b>Payments to supplier</b>}
+                   columns={[{ title: "Date", dataIndex: "payment_date", render: dmy }, { title: "Mode", dataIndex: "mode", render: (v) => <StatusTag value={v} /> },
+                             { title: "Remarks", dataIndex: "remarks" }, { title: "By", dataIndex: "created_by_name" },
+                             { title: "Amount", dataIndex: "amount", align: "right", render: money }]} />
+          )}
+          <FormModal open={paying} title={`Pay supplier — due ${money(p.balance_due)}`} width={420} onClose={() => setPaying(false)} onSaved={() => { reload(); onChanged(); }}
+                     initialValues={{ amount: +p.balance_due, mode: "BANK", payment_date: dayjs() }}
+                     onSubmit={(v) => api.post(`/purchases/${id}/payments`, { ...v, payment_date: iso(v.payment_date) })}>
+            <Form.Item name="amount" label="Amount ₹" rules={[{ required: true }]}><InputNumber min={0.01} max={+p.balance_due} style={{ width: "100%" }} /></Form.Item>
+            <Form.Item name="mode" label="Paid by"><Select options={["CASH", "UPI", "BANK"].map((m) => ({ value: m, label: m }))} /></Form.Item>
+            <Form.Item name="payment_date" label="Date"><DatePicker format="DD-MM-YYYY" style={{ width: "100%" }} disabledDate={(d) => d.isAfter(dayjs(), "day")} /></Form.Item>
+            <Form.Item name="remarks" label="Remarks"><Input /></Form.Item>
+          </FormModal>
+          <NewPurchase open={editing} editing={p} onClose={() => setEditing(false)} onSaved={() => { reload(); onChanged(); }} />
         </>
       )}
     </Drawer>
@@ -142,11 +178,12 @@ export default function Purchases() {
   const { can } = useAuth();
   const [search, setSearch] = useState("");
   const [posted, setPosted] = useState();
+  const [pay, setPay] = useState();
   const [dates, setDates] = useState(null);
   const [creating, setCreating] = useState(false);
   const [view, setView] = useState(null);
   const { rows, loading, reload, pagination } = useList("/purchases", {
-    search: search || undefined, stock_posted: posted,
+    search: search || undefined, stock_posted: posted, payment_status: pay,
     date_from: iso(dates?.[0]), date_to: iso(dates?.[1]),
   });
 
@@ -157,6 +194,8 @@ export default function Purchases() {
         <DatePicker.RangePicker format="DD-MM-YYYY" value={dates} onChange={setDates} />
         <Select allowClear placeholder="In stock?" style={{ width: 130 }} value={posted} onChange={setPosted}
                 options={[{ value: true, label: "In stock" }, { value: false, label: "Not in stock" }]} />
+        <Select allowClear placeholder="Payment" style={{ width: 130 }} value={pay} onChange={setPay}
+                options={["UNPAID", "PARTIAL", "PAID"].map((m) => ({ value: m, label: m }))} />
         {can("purchases", "create") && <Button type="primary" icon={<PlusOutlined />} onClick={() => setCreating(true)}>New purchase</Button>}
       </PageHead>
       <Table rowKey="id" loading={loading} dataSource={rows} pagination={pagination} scroll={{ x: 900 }}
@@ -164,9 +203,10 @@ export default function Purchases() {
              columns={[
                { title: "Number", dataIndex: "purchase_number" },
                { title: "Date", dataIndex: "purchase_date", render: dmy },
-               { title: "Distributor", dataIndex: "distributor_name" },
+               { title: "Supplier", dataIndex: "distributor_name", render: (v, r) => <>{v} <Tag>{SUPPLIER_TYPES[r.supplier_type]}</Tag></> },
                { title: "Bill no.", dataIndex: "bill_number" },
                { title: "Total", dataIndex: "grand_total", align: "right", render: money },
+               { title: "Due", dataIndex: "balance_due", align: "right", render: (v) => (+v ? <span style={{ color: "#dc2626" }}>{money(v)}</span> : "") },
                { title: "Payment", dataIndex: "payment_status", render: (v) => <StatusTag value={v} /> },
                { title: "Stock", dataIndex: "stock_posted", render: (v) => (v ? <Tag color="green">In stock</Tag> : <Tag color="orange">Pending</Tag>) },
              ]} />

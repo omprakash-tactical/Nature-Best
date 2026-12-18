@@ -58,19 +58,19 @@ INSERT INTO products (name, sku, category_id, unit_id, hsn_code, reorder_level, 
     ('Fox Nuts (Makhana) - Family Pack 1 kg', 'DF-MAKHANA-FAM', (SELECT id FROM categories WHERE name='Makhana & Seeds'), (SELECT id FROM units WHERE symbol='pkt'), '0802', 5, (SELECT id FROM products WHERE sku='DF-MAKHANA'), 1.000),
     ('Seed Mix (Pumpkin, Sunflower, Flax) - 250 g Packet', 'DF-SEEDMIX-250', (SELECT id FROM categories WHERE name='Makhana & Seeds'), (SELECT id FROM units WHERE symbol='pkt'), '1207', 10, (SELECT id FROM products WHERE sku='DF-SEEDMIX'), 0.250);
 
--- a separate manufacturer / distributor for EVERY dry fruit; all supply every area
-INSERT INTO distributors (name, contact_person, phone, email, address, gstin, area_id) VALUES
-    ('Khari Baoli Badam House', 'Harpreet Singh', '9431000001', '', 'Khari Baoli, Delhi', '07AAACK1111A1Z1', NULL),
-    ('Panruti Cashew Processors', 'Murugan K', '9431000002', '', 'Panruti, Tamil Nadu', '33AAACP2222B1Z2', NULL),
-    ('Marufganj Kishmish Wholesale', 'Vinod Agrawal', '9431000003', '', 'Marufganj, Patna', '10AAACM3333C1Z3', NULL),
-    ('Darbhanga Makhana Producers', 'Raj Kishor Jha', '9431000004', '', 'Darbhanga', '10AAACD8888H1Z8', NULL),
-    ('Kashmir Walnut Exports', 'Bilal Ahmad', '9431000005', '', 'Srinagar', '01AAACK4444D1Z4', NULL),
-    ('Khari Baoli Pista Importers', 'Farhan Sheikh', '9431000006', '', 'Khari Baoli, Delhi', '07AAACK5555E1Z5', NULL),
-    ('Pune Anjeer Farms', 'Santosh More', '9431000007', '', 'Purandar, Pune', '27AAACP7777G1Z7', NULL),
-    ('Patna City Khajoor Merchants', 'Imtiyaz Alam', '9431000008', '', 'Patna City', '10AAACP6666F1Z6', NULL),
-    ('Patna City Chuhara Traders', 'Salim Ansari', '9431000009', '', 'Patna City', '10AAACP9999J1Z9', NULL),
-    ('Ladakh Khubani Growers', 'Tsering Dorje', '9431000010', '', 'Leh, Ladakh', '01AAACL1212K1Z1', NULL),
-    ('Marufganj Seed Mix Packers', 'Pawan Jain', '9431000011', '', 'Marufganj, Patna', '10AAACM3434L1Z2', NULL);
+-- a separate manufacturer / distributor / supplier for EVERY dry fruit; all supply every area
+INSERT INTO distributors (name, supplier_type, contact_person, phone, email, address, gstin, area_id) VALUES
+    ('Khari Baoli Badam House', 'DISTRIBUTOR', 'Harpreet Singh', '9431000001', '', 'Khari Baoli, Delhi', '07AAACK1111A1Z1', NULL),
+    ('Panruti Cashew Processors', 'MANUFACTURER', 'Murugan K', '9431000002', '', 'Panruti, Tamil Nadu', '33AAACP2222B1Z2', NULL),
+    ('Marufganj Kishmish Wholesale', 'DISTRIBUTOR', 'Vinod Agrawal', '9431000003', '', 'Marufganj, Patna', '10AAACM3333C1Z3', NULL),
+    ('Darbhanga Makhana Producers', 'MANUFACTURER', 'Raj Kishor Jha', '9431000004', '', 'Darbhanga', '10AAACD8888H1Z8', NULL),
+    ('Kashmir Walnut Exports', 'SUPPLIER', 'Bilal Ahmad', '9431000005', '', 'Srinagar', '01AAACK4444D1Z4', NULL),
+    ('Khari Baoli Pista Importers', 'SUPPLIER', 'Farhan Sheikh', '9431000006', '', 'Khari Baoli, Delhi', '07AAACK5555E1Z5', NULL),
+    ('Pune Anjeer Farms', 'MANUFACTURER', 'Santosh More', '9431000007', '', 'Purandar, Pune', '27AAACP7777G1Z7', NULL),
+    ('Patna City Khajoor Merchants', 'DISTRIBUTOR', 'Imtiyaz Alam', '9431000008', '', 'Patna City', '10AAACP6666F1Z6', NULL),
+    ('Patna City Chuhara Traders', 'SUPPLIER', 'Salim Ansari', '9431000009', '', 'Patna City', '10AAACP9999J1Z9', NULL),
+    ('Ladakh Khubani Growers', 'MANUFACTURER', 'Tsering Dorje', '9431000010', '', 'Leh, Ladakh', '01AAACL1212K1Z1', NULL),
+    ('Marufganj Seed Mix Packers', 'MANUFACTURER', 'Pawan Jain', '9431000011', '', 'Marufganj, Patna', '10AAACM3434L1Z2', NULL);
 
 -- 200 customers per area (4,000 in all); credit_limit 10 = at most Rs 10 udhar each
 INSERT INTO customers (name, phone, address, area_id, credit_limit)
@@ -79,4 +79,17 @@ SELECT (ARRAY['Ramesh','Suresh','Mahesh','Dinesh','Rajesh','Ajay','Vijay','Sanja
        'House ' || g || ', ' || a.name,
        a.id, 10
 FROM areas a CROSS JOIN generate_series(1, 200) g
+WHERE NOT a.is_master          -- the master warehouse is not a selling area
+ORDER BY a.id, g;
+
+-- wholesale buyers: 2 shops / traders per area, bulk buyers on credit (limit Rs 50,000 each)
+INSERT INTO customers (name, phone, address, area_id, credit_limit, customer_type, gstin)
+SELECT (ARRAY['Shree Ganesh','Maa Durga','Balaji','Agrawal','New Bihar','Patna','Kumar','Jai Mata Di','Sharma','Ram Janki'])[1 + (a.id + g * 3) % 10]
+         || ' ' || (ARRAY['Kirana Store','Dry Fruit Mart','General Store','Traders','Sweets & Namkeen','Super Bazar'])[1 + (a.id * 2 + g) % 6],
+       '8' || lpad((a.id * 100 + g)::text, 9, '0'),
+       'Shop ' || g || ', Main Market, ' || a.name,
+       a.id, 50000, 'WHOLESALE',
+       '10' || 'AAAC' || chr((65 + (a.id + g) % 26)::int) || lpad((1000 + a.id * 10 + g)::text, 4, '0') || 'A1Z' || (1 + g % 9)::text
+FROM areas a CROSS JOIN generate_series(1, 2) g
+WHERE NOT a.is_master
 ORDER BY a.id, g;

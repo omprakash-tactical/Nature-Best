@@ -25,7 +25,7 @@ FROM (
       AND (%(category_id)s::INT IS NULL OR p.category_id = %(category_id)s)
 ) x
 WHERE (%(loss_only)s::BOOLEAN IS NULL OR (x.profit < 0) = %(loss_only)s)
-ORDER BY x.product_name
+ORDER BY x.product_name, x.id
 LIMIT %(limit)s OFFSET %(offset)s;
 
 -- name: get_rate

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Button, Col, Form, Input, InputNumber, Row, Select, Switch, Table, Tag } from "antd";
+import { Button, Col, Form, Input, InputNumber, Popconfirm, Row, Select, Switch, Table, Tag } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
 import api from "../api";
 import { useAuth } from "../auth";
@@ -41,7 +41,17 @@ export default function Products() {
                { title: "HSN", dataIndex: "hsn_code" },
                { title: "Reorder level", dataIndex: "reorder_level", align: "right", render: qty },
                { title: "Status", dataIndex: "is_active", render: (v) => (v ? <Tag color="green">Active</Tag> : <Tag>Inactive</Tag>) },
-               { title: "", width: 70, render: (_, r) => can("masters", "edit") && <a onClick={() => setEdit(r)}>Edit</a> },
+               { title: "", width: 120, render: (_, r) => (
+                 <>
+                   {can("masters", "edit") && <a onClick={() => setEdit(r)}>Edit</a>}
+                   {can("masters", "delete") && (
+                     <Popconfirm title="Delete this product? (Only possible if it was never bought, stocked or sold — untick Active instead.)"
+                                 onConfirm={async () => (await save(() => api.delete(`/products/${r.id}`), "Product deleted")) && reload()}>
+                       {" · "}<a style={{ color: "#dc2626" }}>Delete</a>
+                     </Popconfirm>
+                   )}
+                 </>
+               ) },
              ]} />
       <FormModal open={!!edit} title={edit?.id ? "Edit product" : "New product"} onClose={() => setEdit(null)} onSaved={reload}
                  initialValues={edit?.id ? { ...edit, reorder_level: +edit.reorder_level, pack_weight: edit.pack_weight ? +edit.pack_weight : undefined } : { is_active: true, reorder_level: 0 }}

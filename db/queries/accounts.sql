@@ -104,7 +104,7 @@ WHERE (%(q)s::TEXT IS NULL OR u.full_name ILIKE '%%' || %(q)s || '%%' OR u.usern
   AND (%(role_id)s::INT IS NULL OR u.role_id = %(role_id)s)
   AND (%(area_id)s::BIGINT IS NULL OR EXISTS (SELECT 1 FROM user_areas x WHERE x.user_id = u.id AND x.area_id = %(area_id)s))
   AND (%(is_active)s::BOOLEAN IS NULL OR u.is_active = %(is_active)s)
-ORDER BY u.full_name
+ORDER BY u.full_name, u.id
 LIMIT %(limit)s OFFSET %(offset)s;
 
 -- name: get_user

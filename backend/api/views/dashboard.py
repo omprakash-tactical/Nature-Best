@@ -51,6 +51,7 @@ class DashboardView(APIView):
             "top_products": db.all("dashboard.top_products", **p, limit=10),
             "purchase_vs_sales": db.all("dashboard.purchase_vs_sales_monthly", **p),
             "salesperson_wise": db.all("dashboard.salesperson_wise", **p),
+            "channel_wise": db.all("dashboard.channel_wise", **p),
         })
 
 
@@ -71,6 +72,7 @@ REPORTS = {
     "sales-trend": "dashboard.sales_trend",
     "salesperson-wise": "dashboard.salesperson_wise",
     "purchase-vs-sales": "dashboard.purchase_vs_sales_monthly",
+    "channel-wise": "dashboard.channel_wise",
 }
 
 

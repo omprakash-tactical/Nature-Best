@@ -23,12 +23,15 @@ export default function Invoice() {
           <div style={{ textAlign: "right" }}>
             <div><b>{s.invoice_number}</b></div>
             <div>Date: {dmy(s.sale_date)}</div>
+            {s.order_ref && <div>Order ref: {s.order_ref}</div>}
+            <div className="muted">{s.channel_name} sale</div>
           </div>
         </div>
         <hr />
         <div style={{ marginBottom: 12 }}>
           <b>Bill to:</b> {s.customer_name}{s.customer_phone ? ` · ${s.customer_phone}` : ""}
           {s.customer_address && <div className="muted">{s.customer_address}</div>}
+          {s.customer_gstin && <div className="muted">GSTIN: {s.customer_gstin}</div>}
         </div>
         <table>
           <thead><tr><th>#</th><th>Item</th><th className="r">Qty</th><th className="r">Rate</th><th className="r">Discount</th><th className="r">Amount</th></tr></thead>

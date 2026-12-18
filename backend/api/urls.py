@@ -1,7 +1,7 @@
 from django.urls import path
 
 from .views import accounts as acc
-from .views import assets, dashboard, expenses, inventory, masters, payroll, purchases, rates, sales, settlements, warehouse
+from .views import assets, channels, dashboard, expenses, inventory, masters, payroll, purchases, rates, sales, settlements, warehouse
 
 urlpatterns = [
     # auth
@@ -20,6 +20,7 @@ urlpatterns = [
     # masters
     path("distributors", masters.DistributorListView.as_view()),
     path("distributors/<int:pk>", masters.DistributorDetailView.as_view()),
+    path("suppliers/payables", masters.SupplierPayablesView.as_view()),
     path("customers", masters.CustomerListView.as_view()),
     path("customers/<int:pk>", masters.CustomerDetailView.as_view()),
     path("customers/<int:pk>/ledger", masters.CustomerLedgerView.as_view()),
@@ -30,9 +31,17 @@ urlpatterns = [
     # rates (buy / sell rate, wastage, packing, delivery -> profit margin)
     path("rates", rates.RateListView.as_view()),
     path("rates/<int:pk>", rates.RateDetailView.as_view()),
+    # selling channels: door to door / wholesale / online, each with its own rate and MOQ per product
+    path("channels", channels.ChannelListView.as_view()),
+    path("channels/<str:code>", channels.ChannelDetailView.as_view()),
+    path("channel-rates", channels.ChannelRateListView.as_view()),
+    path("channel-rates/<int:product_id>", channels.ChannelRateDetailView.as_view()),
+    path("sales/catalog", channels.SalesCatalogView.as_view()),
     # master stock → packing → dispatch to areas
     path("master-stock", warehouse.MasterStockListView.as_view()),
     path("master-stock/movements", warehouse.MasterMovementListView.as_view()),
+    path("master-stock/manual-entry", warehouse.MasterManualEntryView.as_view()),
+    path("packing/costs", warehouse.PackingCostsView.as_view()),
     path("packing", warehouse.PackingListView.as_view()),
     path("packing/options", warehouse.PackingOptionsView.as_view()),
     path("dispatches", warehouse.DispatchListView.as_view()),
@@ -59,6 +68,7 @@ urlpatterns = [
     path("purchases", purchases.PurchaseListView.as_view()),
     path("purchases/<int:pk>", purchases.PurchaseDetailView.as_view()),
     path("purchases/<int:pk>/post-to-stock", purchases.PurchasePostToStockView.as_view()),
+    path("purchases/<int:pk>/payments", purchases.PurchasePaymentView.as_view()),
     # stock
     path("stock", inventory.StockListView.as_view()),
     path("stock/<int:pk>", inventory.StockDetailView.as_view()),

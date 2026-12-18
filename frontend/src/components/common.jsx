@@ -48,12 +48,12 @@ export function RemoteSelect({ url, params = {}, labelOf, valueKey = "id", searc
 export const ProductSelect = (p) => (
   <RemoteSelect url="/products" params={{ is_active: true }} labelOf={(x) => `${x.name} · ${x.sku}`} placeholder="Product" {...p} />
 );
-export const CustomerSelect = ({ areaId, ...p }) => (
-  <RemoteSelect url="/customers" params={{ is_active: true, ...(areaId ? { area: areaId } : {}) }}
-                labelOf={(x) => `${x.name} · ${x.phone}`} placeholder="Customer" {...p} />
+export const CustomerSelect = ({ areaId, type, ...p }) => (
+  <RemoteSelect url="/customers" params={{ is_active: true, ...(areaId ? { area: areaId } : {}), ...(type ? { type } : {}) }}
+                labelOf={(x) => `${x.name} · ${x.phone}${x.customer_type === "WHOLESALE" ? " · wholesale" : ""}`} placeholder="Customer" {...p} />
 );
 export const DistributorSelect = (p) => (
-  <RemoteSelect url="/distributors" params={{ is_active: true }} labelOf={(x) => x.name} placeholder="Distributor" {...p} />
+  <RemoteSelect url="/distributors" params={{ is_active: true }} labelOf={(x) => `${x.name} · ${String(x.supplier_type || "").toLowerCase()}`} placeholder="Distributor / manufacturer / supplier" {...p} />
 );
 export const UserSelect = (p) => (
   <RemoteSelect url="/users" params={{ is_active: true }} labelOf={(x) => `${x.full_name} (${x.role_name})`} placeholder="User" {...p} />

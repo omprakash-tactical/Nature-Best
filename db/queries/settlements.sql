@@ -6,7 +6,7 @@ FROM settlements st JOIN areas a ON a.id = st.area_id LEFT JOIN users u ON u.id 
 WHERE st.area_id = ANY(%(area_ids)s)
   AND (%(status)s::TEXT IS NULL OR st.status = %(status)s)
   AND (%(period)s::DATE IS NULL OR st.period = date_trunc('month', %(period)s::DATE)::DATE)
-ORDER BY st.period DESC, a.name
+ORDER BY st.period DESC, a.name, st.id
 LIMIT %(limit)s OFFSET %(offset)s;
 
 -- name: get_settlement
@@ -33,13 +33,18 @@ RETURNING id;
 
 -- name: recompute_settlement
 -- Expected figures for the month (optionally for one salesperson/driver).
+-- Expected CASH counts only physical cash: cash received on bills + cash udhar collections - refunds.
+-- UPI / bank money is shown separately (digital_collected); it is not in the cash box.
 WITH b AS (SELECT period AS d1, (period + INTERVAL '1 month - 1 day')::DATE AS d2, area_id, user_id
            FROM settlements WHERE id = %(id)s),
-s AS (SELECT COALESCE(SUM(grand_total), 0) AS total, COALESCE(SUM(amount_paid), 0) AS paid,
+s AS (SELECT COALESCE(SUM(grand_total), 0) AS total,
+             COALESCE(SUM(amount_paid) FILTER (WHERE paid_mode = 'CASH'), 0) AS paid,
+             COALESCE(SUM(amount_paid) FILTER (WHERE paid_mode IS DISTINCT FROM 'CASH'), 0) AS digital,
              COALESCE(SUM(udhar_amount), 0) AS udhar
       FROM sales x, b WHERE NOT x.is_deleted AND x.area_id = b.area_id AND x.sale_date BETWEEN b.d1 AND b.d2
         AND (b.user_id IS NULL OR x.salesperson_id = b.user_id)),
-p AS (SELECT COALESCE(SUM(amount), 0) AS collected
+p AS (SELECT COALESCE(SUM(amount) FILTER (WHERE mode = 'CASH'), 0) AS collected,
+             COALESCE(SUM(amount) FILTER (WHERE mode <> 'CASH'), 0) AS digital
       FROM payments x, b WHERE x.area_id = b.area_id AND x.payment_date BETWEEN b.d1 AND b.d2
         AND (b.user_id IS NULL OR x.collected_by = b.user_id)),
 r AS (SELECT COALESCE(SUM(refund_paid), 0) AS refunds
@@ -47,6 +52,7 @@ r AS (SELECT COALESCE(SUM(refund_paid), 0) AS refunds
         AND (b.user_id IS NULL OR x.created_by = b.user_id))
 UPDATE settlements st
 SET total_sales = s.total, cash_collected = s.paid, udhar_given = s.udhar, udhar_collected = p.collected,
+    digital_collected = s.digital + p.digital,
     refunds_paid = r.refunds,
     expected_cash = s.paid + p.collected - r.refunds,
     actual_cash = COALESCE(%(actual_cash)s, st.actual_cash),

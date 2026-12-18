@@ -35,10 +35,15 @@ export default function AppLayout() {
       key: "masters", icon: <ShopOutlined />, label: "Masters", children: [
         { key: "/products", label: "Products" },
         { key: "/customers", label: "Customers" },
-        { key: "/distributors", label: "Distributors" },
+        { key: "/distributors", label: "Suppliers" },
       ],
     },
-    can("rates", "view") && { key: "/rates", icon: <PercentageOutlined />, label: "Rates" },
+    can("rates", "view") && {
+      key: "ratesmenu", icon: <PercentageOutlined />, label: "Rates", children: [
+        { key: "/rates", label: "Rate cards (cost → profit)" },
+        { key: "/channel-rates", label: "Channel rates & MOQ" },
+      ],
+    },
     (can("expenses", "view") || can("payroll", "view")) && {
       key: "money", icon: <AccountBookOutlined />, label: "Accounts", children: [
         can("expenses", "view") && can("dashboard", "view") && { key: "/profit-loss", icon: <LineChartOutlined />, label: "Profit & Loss" },
@@ -65,7 +70,7 @@ export default function AppLayout() {
              width={220} style={{ background: "#134e4a" }} className="no-print">
         <div className="brand"><CarOutlined /> {!collapsed && "Nature Best"}</div>
         <Menu theme="dark" mode="inline" selectedKeys={[selected]} items={items}
-              defaultOpenKeys={["masters", "admin", "money", "stockflow"]}
+              defaultOpenKeys={["masters", "admin", "money", "stockflow", "ratesmenu"]}
               onClick={({ key }) => { nav(key); if (!screens.md) setCollapsed(true); }}
               style={{ background: "transparent" }} />
       </Sider>

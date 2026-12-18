@@ -3,7 +3,7 @@
 -- name: list_sales
 SELECT s.id, s.invoice_number, s.sale_date, s.area_id, a.name AS area_name, s.customer_id,
        COALESCE(c.name, 'Walk-in') AS customer_name, s.salesperson_id, u.full_name AS salesperson_name,
-       s.payment_mode, s.grand_total, s.amount_paid, s.udhar_amount, s.created_at,
+       s.payment_mode, s.grand_total, s.amount_paid, s.udhar_amount, s.channel, s.order_ref, s.created_at,
        count(*) OVER () AS total_count
 FROM sales s
 JOIN areas a ON a.id = s.area_id
@@ -16,6 +16,7 @@ WHERE NOT s.is_deleted
   AND (%(customer_id)s::BIGINT IS NULL OR s.customer_id = %(customer_id)s)
   AND (%(salesperson_id)s::BIGINT IS NULL OR s.salesperson_id = %(salesperson_id)s)
   AND (%(payment_mode)s::TEXT IS NULL OR s.payment_mode = %(payment_mode)s)
+  AND (%(channel)s::TEXT IS NULL OR s.channel = %(channel)s)
   AND (%(date_from)s::DATE IS NULL OR s.sale_date >= %(date_from)s)
   AND (%(date_to)s::DATE IS NULL OR s.sale_date <= %(date_to)s)
 ORDER BY s.sale_date DESC, s.id DESC
@@ -23,9 +24,12 @@ LIMIT %(limit)s OFFSET %(offset)s;
 
 -- name: get_sale
 SELECT s.*, a.name AS area_name, COALESCE(c.name, 'Walk-in') AS customer_name, c.phone AS customer_phone,
-       c.address AS customer_address, u.full_name AS salesperson_name
+       c.address AS customer_address, c.gstin AS customer_gstin, c.customer_type, u.full_name AS salesperson_name,
+       ch.name AS channel_name, sa.is_master AS from_master
 FROM sales s
 JOIN areas a ON a.id = s.area_id
+JOIN areas sa ON sa.id = s.stock_area_id
+JOIN sales_channels ch ON ch.code = s.channel
 JOIN users u ON u.id = s.salesperson_id
 LEFT JOIN customers c ON c.id = s.customer_id
 WHERE s.id = %(id)s AND NOT s.is_deleted AND s.area_id = ANY(%(area_ids)s);
@@ -39,7 +43,7 @@ FROM sale_items i JOIN products p ON p.id = i.product_id JOIN units un ON un.id 
 WHERE i.sale_id = %(sale_id)s ORDER BY i.id;
 
 -- name: get_customer_for_sale
-SELECT id, name, area_id, credit_limit, is_active, fn_customer_balance(id) AS balance
+SELECT id, name, area_id, credit_limit, is_active, customer_type, fn_customer_balance(id) AS balance
 FROM customers WHERE id = %(id)s;
 
 -- name: ensure_stock_row
@@ -54,9 +58,10 @@ WHERE s.product_id = %(product_id)s AND s.area_id = %(area_id)s
 FOR UPDATE OF s;
 
 -- name: insert_sale
-INSERT INTO sales (invoice_number, sale_date, area_id, customer_id, salesperson_id, payment_mode, notes, created_by)
+INSERT INTO sales (invoice_number, sale_date, area_id, customer_id, salesperson_id, payment_mode, notes, created_by,
+                   channel, order_ref, stock_area_id)
 VALUES (fn_next_doc_number('INV', %(area_id)s, %(sale_date)s), %(sale_date)s, %(area_id)s, %(customer_id)s,
-        %(salesperson_id)s, %(payment_mode)s, %(notes)s, %(user_id)s)
+        %(salesperson_id)s, %(payment_mode)s, %(notes)s, %(user_id)s, %(channel)s, %(order_ref)s, %(stock_area_id)s)
 RETURNING id, invoice_number;
 
 -- name: insert_sale_item
@@ -66,7 +71,7 @@ VALUES (%(sale_id)s, %(product_id)s, %(quantity)s, %(selling_rate)s, %(discount)
 -- name: update_sale_totals
 UPDATE sales SET sub_total = %(sub_total)s, discount_total = %(discount_total)s, grand_total = %(grand_total)s,
        amount_paid = %(amount_paid)s, udhar_amount = %(udhar_amount)s, cost_total = %(cost_total)s,
-       payment_mode = %(payment_mode)s
+       payment_mode = %(payment_mode)s, paid_mode = %(paid_mode)s
 WHERE id = %(id)s;
 
 -- name: insert_ledger_entry
@@ -78,7 +83,7 @@ VALUES (%(customer_id)s, %(area_id)s, %(entry_date)s, %(entry_type)s, %(debit)s,
 -- ---------- Returns ----------
 
 -- name: lock_sale
-SELECT id, area_id, customer_id, invoice_number FROM sales WHERE id = %(id)s AND NOT is_deleted
+SELECT id, area_id, stock_area_id, customer_id, invoice_number FROM sales WHERE id = %(id)s AND NOT is_deleted
   AND area_id = ANY(%(area_ids)s) FOR UPDATE;
 
 -- name: get_returnable_item

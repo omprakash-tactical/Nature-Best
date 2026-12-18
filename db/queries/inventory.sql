@@ -15,7 +15,7 @@ WHERE s.area_id = ANY(%(area_ids)s)
   AND (%(product_id)s::BIGINT IS NULL OR s.product_id = %(product_id)s)
   AND (NOT %(low_only)s OR s.quantity < p.reorder_level)
   AND (NOT %(in_stock_only)s OR s.quantity > 0)
-ORDER BY p.name, a.name
+ORDER BY p.name, a.name, s.id
 LIMIT %(limit)s OFFSET %(offset)s;
 
 -- name: get_stock

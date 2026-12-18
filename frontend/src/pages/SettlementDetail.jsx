@@ -67,11 +67,12 @@ export default function SettlementDetail() {
           <Card size="small" title="Cash" loading={loading}>
             <Descriptions column={1} size="small" bordered items={[
               { label: "Total sales", children: money(s.total_sales) },
-              { label: "Cash/UPI received on bills", children: money(s.cash_collected) },
+              { label: "Cash received on bills", children: money(s.cash_collected) },
               { label: "Udhar given", children: money(s.udhar_given) },
-              { label: "Udhar collected", children: money(s.udhar_collected) },
+              { label: "Udhar collected in cash", children: money(s.udhar_collected) },
               { label: "Refunds paid", children: money(s.refunds_paid) },
               { label: <b>Expected cash</b>, children: <b>{money(s.expected_cash)}</b> },
+              { label: "UPI / bank received (not in the cash box)", children: <span className="muted">{money(s.digital_collected)}</span> },
               { label: "Actual cash received", children: editable ? (
                 <Space><InputNumber min={0} defaultValue={+s.actual_cash} onChange={setCash} style={{ width: 160 }} />
                   <Button size="small" onClick={saveCash} disabled={cash === null}>Save</Button></Space>

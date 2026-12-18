@@ -1,3 +1,4 @@
+import { ChannelTag } from "./ChannelRates";
 import { useState } from "react";
 import { Button, Card, Col, DatePicker, Empty, Row, Segmented, Space, Statistic, Table, Tooltip } from "antd";
 import { DownloadOutlined, ReloadOutlined } from "@ant-design/icons";
@@ -91,6 +92,18 @@ export default function Dashboard() {
           </Card>
         </Col>
       </Row>
+
+      <Card title="Sales by channel (door to door · wholesale · online)" size="small" style={{ marginTop: 16 }} loading={loading}>
+        <Table rowKey="channel" size="small" pagination={false} dataSource={data?.channel_wise || []}
+               columns={[
+                 { title: "Channel", dataIndex: "channel", render: (v) => <ChannelTag value={v} /> },
+                 { title: "Bills", dataIndex: "bills", align: "right" },
+                 { title: "Sales", dataIndex: "sales", align: "right", render: money0 },
+                 { title: "Gross profit", dataIndex: "gross_profit", align: "right", render: money0 },
+                 { title: "Margin", align: "right", render: (_, r) => (+r.sales ? `${((+r.gross_profit / +r.sales) * 100).toFixed(1)}%` : "—") },
+                 { title: "Udhar given", dataIndex: "udhar_given", align: "right", render: money0 },
+               ]} />
+      </Card>
 
       <Card title="Area-wise report" size="small" style={{ marginTop: 16 }} loading={loading}
             extra={<Button size="small" icon={<DownloadOutlined />}

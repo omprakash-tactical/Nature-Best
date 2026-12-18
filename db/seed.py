@@ -1,11 +1,14 @@
 """Load sample data.
 
+    python db/seed.py             full sample data (only on an empty database, run after migrate)
+    python db/seed.py --channels  top-up for an EXISTING database: supplier types, wholesale shops, wholesale / door-to-door /
+                                  online rates and MOQ, overhead-costed packing, wholesale and online sales dated today
+
 1. db/seed/*.sql            → areas, bulk + packed products, distributors, customers (plain SQL)
 2. users                    → created with hashed passwords
 3. business transactions    → sent through the real API (purchase → master stock → packing → dispatch → sales, udhar, returns,
                               assets, settlements, payroll, expenses) so stock, ledger and profit stay consistent.
 
-usage: python db/seed.py            (only on an empty database — run after migrate)
 """
 import itertools
 import os
@@ -147,6 +150,133 @@ SUPPLIER_OF = {
 }
 
 
+def make_purchase(admin, products, dist_by_name, day, supplier, bill, pay="full", qty=None, add_to_stock=True):
+    """One bill from one supplier, received into MASTER stock. qty: {bulk sku: kg}. pay: full | half | none."""
+    dist = dist_by_name[supplier]
+    items = []
+    for sku, kg in (qty or {}).items():
+        if SUPPLIER_OF[sku] != supplier:
+            continue
+        drift = Decimal(str(round(random.uniform(0.97, 1.04), 3)))
+        items.append({"product_id": products[sku]["id"], "quantity": str(kg),
+                      "buying_rate": str((Decimal(CATALOG[sku][0]) * drift).quantize(Decimal("0.01"))),
+                      "tax_percent": "5",   # dry fruits 5% GST
+                      "discount": "0"})
+    if not items:
+        return None
+    q = Decimal("0.01")
+    total = Decimal("0")
+    for i in items:  # same rounding as the server: per-line gross, then per-line tax
+        gross = (Decimal(i["quantity"]) * Decimal(i["buying_rate"])).quantize(q, rounding=ROUND_HALF_UP)
+        total += gross + (gross * Decimal(i["tax_percent"]) / 100).quantize(q, rounding=ROUND_HALF_UP)
+    paid = total if pay == "full" else (total / 2).quantize(Decimal("1")) if pay == "half" else Decimal("0")
+    body = {"purchase_date": day.isoformat(), "distributor_id": dist["id"], "payment_mode": "BANK",
+            "amount_paid": str(paid), "bill_number": bill, "add_to_stock": add_to_stock, "items": items,
+            "notes": "Seed purchase"}
+    return admin.post("/api/v1/purchases", body)
+
+
+def r5(x):
+    """Round a rate to the nearest ₹5 (shop-friendly prices)."""
+    return (Decimal(x) / 5).quantize(Decimal("1"), rounding=ROUND_HALF_UP) * 5
+
+
+def set_channel_rates(admin, products):
+    """Door-to-door / wholesale / online rate + MOQ for every bulk item and pack.
+    wholesale = bulk: cost + ~22% (MOQ 10 kg); packs: 5% under the door-to-door price (MOQ 20 packets / 10 family packs), online = door-to-door price + 6% (MOQ 1)."""
+    for sku, (buy, sell) in CATALOG.items():
+        ws_kg, on_kg = r5(Decimal(buy) * Decimal("1.22")), r5(Decimal(sell) * Decimal("1.06"))
+        admin.put(f"/api/v1/channel-rates/{products[sku]['id']}", {
+            "WHOLESALE": {"sell_rate": str(ws_kg), "min_qty": "10"}, "ONLINE": {"sell_rate": str(on_kg), "min_qty": "1"}})
+    for psku, w in PACK_WEIGHT.items():
+        sku = BULK_OF[psku]
+        buy, sell = CATALOG[sku]
+        ws_kg, on_kg = r5(Decimal(buy) * Decimal("1.22")), r5(Decimal(sell) * Decimal("1.06"))
+        fam = w >= 1
+        admin.put(f"/api/v1/channel-rates/{products[psku]['id']}", {
+            "DOOR_TO_DOOR": {"sell_rate": str(PACK_SELL[psku]), "min_qty": "1"},
+            "WHOLESALE": {"sell_rate": str((PACK_SELL[psku] * Decimal("0.95")).quantize(Decimal("1"))), "min_qty": "10" if fam else "20"},
+            "ONLINE": {"sell_rate": str((on_kg * w - (10 if fam else 0)).quantize(Decimal("0.01"))), "min_qty": "1"}})
+
+
+def spread(total, weights):
+    """Split `total` rupees over the weights in proportion; paise-exact (the last share takes the rounding)."""
+    out, left, wsum = [], Decimal(total), sum(weights)
+    for i, wgt in enumerate(weights):
+        part = left if i == len(weights) - 1 else (Decimal(total) * wgt / wsum).quantize(Decimal("0.01"))
+        out.append(part)
+        left -= part
+    return out
+
+
+def channel_demo(admin, sellers, products, dist_by_name, areas, customers_of, day, tag):
+    """Wholesale, online and overhead-costing sample data. `sellers` = {area code: Api of that area's executive}."""
+    random.seed(7)
+    codes = [c for c in areas if c in sellers][:6]       # areas that get online stock / wholesale deals
+    print("    e) channels: rates + MOQ for door-to-door / wholesale / online")
+    set_channel_rates(admin, products)
+
+    print("    f) wholesale + online stock: more bulk bought from the suppliers, then packed with overheads and dispatched")
+    for n, supplier in enumerate(dict.fromkeys(SUPPLIER_OF.values())):
+        # 150 kg of every item for wholesale deals + what the online packs need; some bills paid, some part-paid, some due
+        make_purchase(admin, products, dist_by_name, day, supplier, f"W{n + 1:02d}-{tag}",
+                      "full" if n % 3 == 2 else "half" if n % 3 == 0 else "none", {sku: 150 for sku in CATALOG})
+    packs_each = 8                                       # 250 g packets of every item per online area
+    e_wrap = admin.post("/api/v1/expenses", {"expense_date": day.isoformat(), "category": "PACKING", "amount": "4000",
+                                             "payment_mode": "BANK", "paid_to": "Marufganj Packaging",
+                                             "notes": f"Pouches and labels for online packs ({tag})"})
+    e_lab = admin.post("/api/v1/expenses", {"expense_date": day.isoformat(), "category": "LABOUR", "amount": "3000",
+                                            "payment_mode": "CASH", "paid_to": "Packing ladies",
+                                            "notes": f"Labour for online packs ({tag})"})
+    skus = list(CATALOG)
+    kg_run = [len(codes) * packs_each * PACK_KG for _ in skus]
+    shares = {e["id"]: spread(amt, kg_run) for e, amt in ((e_wrap, "4000"), (e_lab, "3000"))}
+    for i, sku in enumerate(skus):
+        admin.post("/api/v1/packing", {"run_date": day.isoformat(), "pack_product_id": products[pack_sku(sku)]["id"],
+                                       "packs": len(codes) * packs_each, "wastage_kg": "0.5",
+                                       "overheads": [{"expense_id": eid, "amount": str(sh[i])} for eid, sh in shares.items()],
+                                       "notes": "Online stock, wrapper + labour added to cost"})
+    for code in codes:
+        admin.post("/api/v1/dispatches", {"dispatch_date": day.isoformat(), "area_id": areas[code], "notes": "Online stock",
+                                          "items": [{"product_id": products[pack_sku(sku)]["id"], "quantity": str(packs_each)} for sku in skus]})
+
+    print("    g) wholesale: shops buy bulk from master stock, part on credit")
+    bills = 0
+    for code in codes:
+        shops = customers_of(areas[code])
+        for k, shop in enumerate(shops):
+            picks = random.sample(skus, 3)
+            items = [{"product_id": products[sku]["id"], "quantity": str(random.choice([10, 12, 15, 20]))} for sku in picks]
+            ws_rate = {sku: r5(Decimal(CATALOG[sku][0]) * Decimal("1.22")) for sku in picks}
+            total = sum(Decimal(it["quantity"]) * ws_rate[sku] for it, sku in zip(items, picks))
+            paid = (total * Decimal(random.choice(["0.4", "0.5", "0.6", "1"]))).quantize(Decimal("1"))
+            body = {"sale_date": day.isoformat(), "area_id": areas[code], "customer_id": shop["id"], "channel": "WHOLESALE",
+                    "from_master": True, "order_ref": f"PO-{code}-{k + 1}", "items": items, "notes": "Bulk order",
+                    "payment_mode": "MIXED" if paid < total else "BANK", "paid_mode": "CASH" if (bills % 4 == 0) else "BANK",
+                    **({"amount_paid": str(paid)} if paid < total else {})}
+            sellers[code].post("/api/v1/sales", body)
+            bills += 1
+            if paid < total and k == 0:      # the first shop clears part of its udhar later in the month
+                sellers[code].post("/api/v1/payments", {"customer_id": shop["id"], "amount": str((total - paid) / 2 // 1),
+                                                        "mode": "BANK", "payment_date": day.isoformat(),
+                                                        "remarks": "Part payment against wholesale bills"})
+    print(f"       {bills} wholesale bills")
+
+    print("    h) online: orders at the online rate from area stock")
+    n_online = 0
+    for code in codes:
+        pool = customers_of(areas[code], retail_only=True)
+        for k in range(packs_each):
+            picks = [skus[(k * 2) % len(skus)], skus[(k * 2 + 1) % len(skus)]]
+            cust = pool[k % len(pool)]
+            sellers[code].post("/api/v1/sales", {
+                "sale_date": day.isoformat(), "area_id": areas[code], "customer_id": cust["id"], "channel": "ONLINE",
+                "payment_mode": "UPI", "order_ref": f"WEB-{day:%y%m%d}-{code}-{k + 1:02d}",
+                "items": [{"product_id": products[pack_sku(sku)]["id"], "quantity": "1"} for sku in picks]})
+            n_online += 1
+    print(f"       {n_online} online orders")
+
+
 class Api:
     def __init__(self, username, password):
         cache.clear()  # reset throttles between logins
@@ -232,9 +362,9 @@ def main():
         if len(batch) < 200:
             break
         page += 1
-    cust_by_area = {}
+    cust_by_area, shops_by_area = {}, {}
     for c in customers:
-        cust_by_area.setdefault(c["area_id"], []).append(c)
+        (shops_by_area if c["customer_type"] == "WHOLESALE" else cust_by_area).setdefault(c["area_id"], []).append(c)
 
     print("3/4 transactions (purchases, pricing, sales, returns) — takes a few minutes")
 
@@ -242,29 +372,7 @@ def main():
     assert set(SUPPLIER_OF.values()) <= set(dist_by_name), "supplier missing from db/seed/01_masters.sql"
 
     def purchase(day, supplier, bill, pay="full", qty=None, add_to_stock=True):
-        """One bill from one supplier, received into MASTER stock. qty: {bulk sku: kg}. pay: full | half | none."""
-        dist = dist_by_name[supplier]
-        items = []
-        for sku, kg in (qty or {}).items():
-            if SUPPLIER_OF[sku] != supplier:
-                continue
-            drift = Decimal(str(round(random.uniform(0.97, 1.04), 3)))
-            items.append({"product_id": products[sku]["id"], "quantity": str(kg),
-                          "buying_rate": str((Decimal(CATALOG[sku][0]) * drift).quantize(Decimal("0.01"))),
-                          "tax_percent": "5",   # dry fruits 5% GST
-                          "discount": "0"})
-        if not items:
-            return None
-        q = Decimal("0.01")
-        total = Decimal("0")
-        for i in items:  # same rounding as the server: per-line gross, then per-line tax
-            gross = (Decimal(i["quantity"]) * Decimal(i["buying_rate"])).quantize(q, rounding=ROUND_HALF_UP)
-            total += gross + (gross * Decimal(i["tax_percent"]) / 100).quantize(q, rounding=ROUND_HALF_UP)
-        paid = total if pay == "full" else (total / 2).quantize(Decimal("1")) if pay == "half" else Decimal("0")
-        body = {"purchase_date": day.isoformat(), "distributor_id": dist["id"],
-                "amount_paid": str(paid), "bill_number": bill, "add_to_stock": add_to_stock, "items": items,
-                "notes": "Seed purchase"}
-        return admin.post("/api/v1/purchases", body)
+        return make_purchase(admin, products, dist_by_name, day, supplier, bill, pay, qty, add_to_stock)
 
     # ---- plan every customer's bill first, so purchase → packing → dispatch can cover exactly what will be sold ----
     combos = bill_combos()
@@ -278,7 +386,8 @@ def main():
         for k, cust in enumerate(pool):                 # 200 customers → ~7 bills a day in each area
             combo = random.choice(combos)
             udhar = random.randint(5, 10) if random.random() < 0.4 else 0   # ₹5-10 left unpaid, never more
-            plan.append((days[k % len(days)], code, cust, combo, udhar))
+            cash = random.random() < 0.15                                    # most pay by UPI on delivery, some in cash
+            plan.append((days[k % len(days)], code, cust, combo, udhar, cash))
             for sku in combo:
                 need[code][sku] += 1
     plan.sort(key=lambda x: (x[0], x[1]))
@@ -301,7 +410,11 @@ def main():
     for n, supplier in enumerate(dict.fromkeys(SUPPLIER_OF.values())):
         pay = "full" if n % 3 == 0 else "half" if n % 3 == 1 else "none"   # some bills paid, some part-paid, some due
         qty = {sku: int(kg * Decimal("1.03")) + 2 for sku, kg in bulk_kg.items()}   # +3% and 2 kg spare
-        purchase(START, supplier, f"S{n + 1:02d}-{START:%y%m}", pay, qty)
+        bill = purchase(START, supplier, f"S{n + 1:02d}-{START:%y%m}", pay, qty)
+        if pay == "half" and n < 4 and bill:   # the first part-paid bills are cleared later in the month (supplier payment)
+            admin.post(f"/api/v1/purchases/{bill['id']}/payments", {"amount": str(bill["balance_due"]), "mode": "BANK",
+                                                                     "payment_date": (START + timedelta(days=15)).isoformat(),
+                                                                     "remarks": "Balance paid"})
 
     # rate cards: buy / sell per packet. A new area stock row takes its selling price from here when stock is dispatched.
     for psku, w in PACK_WEIGHT.items():
@@ -312,14 +425,26 @@ def main():
                                      "packing_charge": "8" if w >= 1 else "4", "delivery_charge": "0",
                                      "notes": "Seed rate card"})
 
-    print("    b) packing: packers break bulk into 250 g packets and family packs")
-    packers = [Api(u[0], pw[u[0]]) for u in DF_PACKER]
-    for i, (psku, n) in enumerate(sorted(packs_total.items())):
+    print("    b) packing: bulk becomes 250 g packets / family packs; wrapper, labour and electricity are added to their cost")
+    # These running costs are recorded as Expenses first, then moved into product cost run by run (in proportion to the kg
+    # packed). The allocated part is no longer a running expense: it reaches profit through cost of goods sold.
+    def hq_expense(day, category, amount, paid_to, notes="", mode="CASH"):
+        return admin.post("/api/v1/expenses", {"expense_date": day.isoformat(), "category": category, "amount": str(amount),
+                                               "area_id": None, "payment_mode": mode, "paid_to": paid_to, "notes": notes})
+
+    e_wrap = hq_expense(START, "PACKING", 40000, "Marufganj Packaging", "250 g pouches, boxes, labels", "BANK")
+    e_lab = hq_expense(START + timedelta(days=1), "LABOUR", 30000, "Packing team", "Packing labour for the month's packets", "CASH")
+    e_elec = hq_expense(START + timedelta(days=9), "ELECTRICITY", 6200, "BSPHCL", "Godown electricity bill", "UPI")
+    runs = sorted(packs_total.items())
+    kg_of = [n * PACK_WEIGHT[psku] for psku, n in runs]
+    alloc = {e["id"]: spread(amt, kg_of) for e, amt in ((e_wrap, 40000), (e_lab, 30000), (e_elec, 4000))}   # 4,000 of the 6,200 power bill is packing machines
+    for i, (psku, n) in enumerate(runs):
         w = PACK_WEIGHT[psku]
-        packers[i % len(packers)].post("/api/v1/packing", {
+        admin.post("/api/v1/packing", {
             "run_date": START.isoformat(), "pack_product_id": products[psku]["id"], "packs": n,
             "wastage_kg": str((n * w * Decimal("0.01")).quantize(Decimal("0.001"))),
-            "material_cost_per_pack": "8" if w >= 1 else "4", "notes": "Pouch, label and branding"})
+            "overheads": [{"expense_id": eid, "amount": str(sh[i])} for eid, sh in alloc.items() if sh[i] > 0],
+            "notes": "Wrapper, labour and electricity added to cost"})
 
     print("    c) dispatch: supervisors send packed stock to their areas")
     sup_api = {u: Api(u, pw[u]) for u in set(SUP_BY_AREA.values())}
@@ -330,12 +455,12 @@ def main():
 
     print("    d) sales: executives bill from their area stock")
     sale_ids, billed = {}, Decimal(0)
-    for n, (day, code, cust, combo, udhar) in enumerate(plan, 1):
+    for n, (day, code, cust, combo, udhar, cash) in enumerate(plan, 1):
         items = [{"product_id": products[pack_sku(sku)]["id"], "quantity": "1"} for sku in combo]
         total = sum(PACK_SELL[pack_sku(sku)] for sku in combo)
         assert BILL_MIN <= total <= BILL_MAX
         body = {"sale_date": day.isoformat(), "area_id": areas[code], "customer_id": cust["id"], "items": items,
-                "payment_mode": "MIXED" if udhar else "UPI"}
+                "payment_mode": "MIXED" if udhar else "CASH" if cash else "UPI", "paid_mode": "CASH" if cash else "UPI"}
         if udhar:   # part-paid: ₹5-10 stays as udhar (within the customer's ₹10 credit limit)
             body["amount_paid"] = str(total - udhar)
         s = sellers[code].post("/api/v1/sales", body)
@@ -343,6 +468,14 @@ def main():
         billed += total
         if n % 500 == 0:
             print(f"    {n}/{len(plan)} bills, ₹{billed:,.0f}")
+
+    def customers_of(area_id, retail_only=False):
+        if retail_only:
+            return cust_by_area[area_id]
+        return shops_by_area[area_id]
+
+    print("    wholesale / online / overhead costing")
+    channel_demo(admin, sellers, products, dist_by_name, areas, customers_of, END, f"{END:%y%m}")
 
     # a few returns and a damage entry
     for code in ("DNP", "PHS"):
@@ -397,10 +530,10 @@ def main():
     for code, area_id in areas.items():
         sup = sups[code]
         st = sup.post("/api/v1/settlements", {"area_id": area_id, "period": START.isoformat()})
-        shortage = Decimal("150") if code == "DNP" else Decimal("0")
+        shortage = Decimal("150") if code == "DNP" and Decimal(st["expected_cash"]) >= 150 else Decimal("0")
         sup.put(f"/api/v1/settlements/{st['id']}", {"actual_cash": str(Decimal(st["expected_cash"]) - shortage),
                                                     "remarks": "Month-end cash count"})
-        if code == "DNP":
+        if code == "DNP" and shortage:
             row = next(r for r in st["stock_counts"] if Decimal(r["expected_qty"]) > 2)
             sup.post(f"/api/v1/settlements/{st['id']}/stock-counts",
                      [{"id": row["id"], "actual_qty": str(Decimal(row["expected_qty"]) - 1)}])
@@ -427,9 +560,7 @@ def main():
 
     d = START
     expense(d, "RENT", 25000, "Godown owner", "Godown rent", mode="BANK")
-    expense(d + timedelta(days=9), "ELECTRICITY", 6200, "BSPHCL", "Godown electricity bill", mode="UPI")
     expense(d + timedelta(days=4), "INTERNET_PHONE", 1500, "Airtel", "Broadband + phone recharge", mode="UPI")
-    expense(d + timedelta(days=11), "PACKING", 40000, "Marufganj Packaging", "250 g pouches, boxes, labels", mode="BANK")
     expense(d + timedelta(days=14), "MARKETING", 10000, "Local printer", "Pamphlets for colonies", mode="UPI")
     expense(d + timedelta(days=19), "REPAIR", 2400, "Weighing scale service", "Scale calibration", mode="CASH")
     for code, area_id in areas.items():     # petrol for each executive's door-to-door rounds
@@ -445,5 +576,48 @@ def main():
         print(f"  {u[0]:<12} {u[2]:<11} {'SEED_ADMIN_PASSWORD' if u[0] == ADMIN_USER else 'SEED_USER_PASSWORD'}")
 
 
+def topup_channels():
+    """Add the wholesale / door-to-door / online sample data to a database that already has the older sample data."""
+    admin = Api(ADMIN_USER, ADMIN_PASSWORD)
+    if admin.get("/api/v1/sales", channel="WHOLESALE")["count"]:
+        sys.exit("Wholesale sample data is already there — nothing to do.")
+    products = {p["sku"]: p for p in admin.get("/api/v1/products", page_size=100)["results"]}
+    areas = {a["code"]: a["id"] for a in admin.get("/api/v1/areas", page_size=100)["results"]}
+    print("1/4 supplier types")
+    type_of = {"Khari Baoli Badam House": "DISTRIBUTOR", "Panruti Cashew Processors": "MANUFACTURER",
+               "Marufganj Kishmish Wholesale": "DISTRIBUTOR", "Darbhanga Makhana Producers": "MANUFACTURER",
+               "Kashmir Walnut Exports": "SUPPLIER", "Khari Baoli Pista Importers": "SUPPLIER",
+               "Pune Anjeer Farms": "MANUFACTURER", "Patna City Khajoor Merchants": "DISTRIBUTOR",
+               "Patna City Chuhara Traders": "SUPPLIER", "Ladakh Khubani Growers": "MANUFACTURER",
+               "Marufganj Seed Mix Packers": "MANUFACTURER"}
+    dist_by_name = {}
+    for d in admin.get("/api/v1/distributors", page_size=100)["results"]:
+        if d["name"] in type_of:
+            d = admin.put(f"/api/v1/distributors/{d['id']}", {**{k: d[k] for k in ("name", "contact_person", "phone", "email", "address", "gstin", "area_id", "is_active")},
+                                                                "supplier_type": type_of[d["name"]]})
+        dist_by_name[d["name"]] = d
+    assert set(SUPPLIER_OF.values()) <= set(dist_by_name), "the sample suppliers are missing — this isn't the sample database"
+    print("2/4 wholesale shops")
+    codes = [c for c in DRY_CODES if c in areas][:6]
+    shops = {}
+    for code in codes:
+        have = admin.get("/api/v1/customers", area=areas[code], type="WHOLESALE")["results"]
+        for g in range(len(have) + 1, 3):
+            have.append(admin.post("/api/v1/customers", {
+                "name": f"{['Shree Ganesh', 'Balaji'][g - 1]} {['Dry Fruit Mart', 'Traders'][g - 1]} ({code})", "phone": f"8{areas[code] * 100 + g:09d}",
+                "address": f"Shop {g}, Main Market", "area_id": areas[code], "customer_type": "WHOLESALE", "credit_limit": "50000"}))
+        shops[areas[code]] = have
+    retail = {areas[c]: admin.get("/api/v1/customers", area=areas[c], type="RETAIL", page_size=50)["results"] for c in codes}
+    pw = {u[0]: password_for(u[0]) for u in USERS}
+    sellers = {c: Api(SELLER_BY_AREA[c], pw[SELLER_BY_AREA[c]]) for c in codes}
+    print("3/4 channels, packing with overheads, wholesale and online sales (dated today)")
+    channel_demo(admin, sellers, products, dist_by_name, {c: areas[c] for c in codes},
+                 lambda area_id, retail_only=False: retail[area_id] if retail_only else shops[area_id], TODAY, f"{TODAY:%y%m%d}")
+    print("4/4 done. Open Channel rates & MOQ, Sales (filter by channel), Dashboard and Purchases (supplier dues).")
+
+
 if __name__ == "__main__":
-    main()
+    if "--channels" in sys.argv:
+        topup_channels()
+    else:
+        main()

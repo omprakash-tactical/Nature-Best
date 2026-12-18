@@ -23,7 +23,7 @@ WHERE NOT x.is_deleted
   AND (%(category_id)s::INT IS NULL OR x.category_id = %(category_id)s)
   AND (%(expiring_in_days)s::INT IS NULL OR
        (x.under_warranty AND x.warranty_end_date BETWEEN CURRENT_DATE AND CURRENT_DATE + %(expiring_in_days)s))
-ORDER BY x.asset_name
+ORDER BY x.asset_name, x.id
 LIMIT %(limit)s OFFSET %(offset)s;
 
 -- name: get_asset

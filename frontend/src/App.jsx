@@ -12,6 +12,7 @@ import Products from "./pages/Products";
 import Customers from "./pages/Customers";
 import Distributors from "./pages/Distributors";
 import Rates from "./pages/Rates";
+import ChannelRates from "./pages/ChannelRates";
 import Expenses from "./pages/Expenses";
 import Payroll from "./pages/Payroll";
 import MasterStock from "./pages/MasterStock";
@@ -54,6 +55,7 @@ export default function App() {
         <Route path="/customers" element={<Guard module="masters"><Customers /></Guard>} />
         <Route path="/distributors" element={<Guard module="masters"><Distributors /></Guard>} />
         <Route path="/rates" element={<Guard module="rates"><Rates /></Guard>} />
+        <Route path="/channel-rates" element={<Guard module="rates"><ChannelRates /></Guard>} />
         <Route path="/expenses" element={<Guard module="expenses"><Expenses /></Guard>} />
         <Route path="/profit-loss" element={<Guard module="expenses"><ProfitLoss /></Guard>} />
         <Route path="/payroll" element={<Guard module="payroll"><Payroll /></Guard>} />

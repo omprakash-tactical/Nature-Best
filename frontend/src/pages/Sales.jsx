@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Button, DatePicker, Descriptions, Drawer, Form, Input, InputNumber, Select, Space, Table, Tabs } from "antd";
+import { Button, DatePicker, Descriptions, Drawer, Form, Input, InputNumber, Select, Space, Table, Tabs, Tag } from "antd";
 import { PlusOutlined, PrinterOutlined, RollbackOutlined } from "@ant-design/icons";
 import dayjs from "dayjs";
 import api from "../api";
@@ -8,6 +8,7 @@ import { useAuth } from "../auth";
 import { PageHead, StatusTag } from "../components/common";
 import FormModal from "../components/FormModal";
 import { dmy, iso, money, qty, useGet, useList } from "../utils";
+import { CHANNELS, ChannelTag } from "./ChannelRates";
 
 function SaleDrawer({ id, onClose, onChanged }) {
   const { can } = useAuth();
@@ -24,6 +25,8 @@ function SaleDrawer({ id, onClose, onChanged }) {
         <>
           <Descriptions bordered size="small" column={2} items={[
             { label: "Date", children: dmy(s.sale_date) }, { label: "Area", children: s.area_name },
+            { label: "Channel", children: <><ChannelTag value={s.channel} />{s.from_master && <Tag color="purple">from master stock</Tag>}</> },
+            { label: "Order ref.", children: s.order_ref || "—" },
             { label: "Customer", children: s.customer_name }, { label: "Salesperson", children: s.salesperson_name },
             { label: "Payment", children: <StatusTag value={s.payment_mode} /> },
             { label: "Total", children: <b>{money(s.grand_total)}</b> },
@@ -76,16 +79,19 @@ function SalesList() {
   const { areaParam } = useAuth();
   const [search, setSearch] = useState("");
   const [mode, setMode] = useState();
+  const [channel, setChannel] = useState();
   const [dates, setDates] = useState(null);
   const [view, setView] = useState(null);
   const { rows, loading, reload, pagination } = useList("/sales", {
-    ...areaParam, search: search || undefined, payment_mode: mode, date_from: iso(dates?.[0]), date_to: iso(dates?.[1]),
+    ...areaParam, search: search || undefined, payment_mode: mode, channel, date_from: iso(dates?.[0]), date_to: iso(dates?.[1]),
   });
   return (
     <>
       <div className="toolbar">
         <Input.Search placeholder="Bill no., customer, phone" allowClear onSearch={setSearch} style={{ width: 240 }} />
         <DatePicker.RangePicker format="DD-MM-YYYY" value={dates} onChange={setDates} />
+        <Select allowClear placeholder="Channel" style={{ width: 150 }} value={channel} onChange={setChannel}
+                options={CHANNELS.map((c) => ({ value: c.code, label: c.name }))} />
         <Select allowClear placeholder="Payment" style={{ width: 130 }} value={mode} onChange={setMode}
                 options={["CASH", "UPI", "BANK", "UDHAR", "MIXED"].map((m) => ({ value: m, label: m }))} />
       </div>
@@ -94,6 +100,7 @@ function SalesList() {
              columns={[
                { title: "Bill no.", dataIndex: "invoice_number" },
                { title: "Date", dataIndex: "sale_date", render: dmy },
+               { title: "Channel", dataIndex: "channel", render: (v) => <ChannelTag value={v} /> },
                { title: "Area", dataIndex: "area_name" },
                { title: "Customer", dataIndex: "customer_name" },
                { title: "Salesperson", dataIndex: "salesperson_name" },

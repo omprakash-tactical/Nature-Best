@@ -12,7 +12,7 @@ WHERE (%(period)s::DATE IS NULL OR p.period = %(period)s)
   AND (%(status)s::TEXT IS NULL OR p.status = %(status)s)
   AND (%(user_id)s::BIGINT IS NULL OR p.user_id = %(user_id)s)
   AND (%(q)s::TEXT IS NULL OR u.full_name ILIKE '%%' || %(q)s || '%%' OR u.username ILIKE '%%' || %(q)s || '%%')
-ORDER BY p.period DESC, r.name, u.full_name
+ORDER BY p.period DESC, r.name, u.full_name, p.id
 LIMIT %(limit)s OFFSET %(offset)s;
 
 -- name: payroll_totals

@@ -23,7 +23,8 @@ export default function Roles() {
     <>
       <PageHead title="Roles & permissions" />
       <Alert type="info" showIcon style={{ marginBottom: 16 }}
-             message="Tick a box to give a role that permission. Changes apply on each user's next request. Admin always keeps user management (to prevent lock-out)." />
+             message="Tick a box to give a role that permission. Changes apply on each user's next request. Admin always keeps user management (to prevent lock-out)."
+             description="Master stock: View = see warehouse stock · Create = stock entries (opening / damage / count) · Edit = may serve wholesale and online orders straight from master stock. Rates: View / Edit covers rate cards and channel rates & MOQ. Sales: Edit = may change the bill rate." />
       {(roles || []).map((role) => {
         const has = new Set(role.permissions);
         return (
